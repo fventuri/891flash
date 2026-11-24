@@ -1,0 +1,27 @@
+{
+  "name": "FT-891 Band Up/Down (one-press [BAND]/[FAST]+[BAND])",
+  "version": "1.0",
+  "note": "Adds TS-480-style one-press band stepping: a tap of [BAND] steps the band UP (one band, wrap per stock BU); holding [FAST] while pressing [BAND] steps DOWN. Requested by Indy VK2XB - the stock 'tap [BAND] then spin the dial within a timeout' is unusable by feel while driving. Replaces the two scan calls at the head of the key-processing routine process_keys(0xCE82) with a jump to a cave routine that runs the same stock debounce/edge scans (0xD014/0xD0BC) and then a small release-triggered state machine over the stable key matrix (BAND=0xFF2477 bit3, FAST=bit4, both hardware-verified). While BAND or FAST is held the stock key handling is suppressed (so neither the stock band-select-via-dial nor a stray FAST toggle fires); on BAND RELEASE it steps DOWN if FAST was held during the press, else UP - robust to the order the two keys are pressed. FAST used by itself still toggles fast-step normally (via the stock handler 0x7004 on release). Every other key falls through to the stock state machine at 0xCE8A unchanged. The band step copies the stock CAT BU/BD handlers exactly: TX/hw-ready gate 0x2EEB4 (cannot switch band mid-transmit), direction bit2 of 0xFF2016, worker 0xAB9A. Uses one unused RAM byte 0xFF8F02 for state. Contains ONLY the mod author's code; no Yaesu firmware bytes are copied. Apply to your own official firmware .bin. Source: band_updown.s. NOT yet hardware-tested.",
+  "targets": {
+    "main": {
+      "base_name": "AH065_M_V0110.bin",
+      "base_size": 393216,
+      "base_sha256": "ce63d753f453a4de60cde100afaa1da607779b22af7dbd037187277e506272a3",
+      "result_sha256": "a5c60fd8e2f1eef9c6133c3ac54aa46317ae85c6d4899c2ce5b7e4aa54070a5f",
+      "regions": [
+        {
+          "offset": "0xce82",
+          "expect": "5e00d0145e00d0bc",
+          "hex": "5a02f48000000000",
+          "note": "process_keys @0xCE82: replace 'jsr 0xD014; jsr 0xD0BC' with jmp bandkeys(0x2f480)+2 nop. Cave re-runs both scans then the band-key FSM; falls back to 0xCE8A for non-BAND/FAST keys."
+        },
+        {
+          "offset": "0x2f480",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "hex": "5e00d0145e00d0bc6a2800ff24116a2900ff8f02fb00733847067348470270297309470e7338460a73294704fb024002fb017319470a7348460673294602fb0373384606734846027229720973384702700972197348470270196aa900ff8f02ab01470aab02471cab03472e40305e02eeb4462af8016a3800ff201672205e00ab9a401a5e02eeb44614f8016a3800ff201670205e00ab9a40045e0070046a2800ff241173384608734846045a00ce8a5470",
+          "note": "cave: band_updown (178 B). tap BAND=up, FAST+BAND=down via 0xAB9A (dir 0xFF2016.2, gate 0x2EEB4). BAND=0xFF2477.3 FAST=.4. Release-triggered FSM, RAM flags 0xFF8F02. Source band_updown.s."
+        }
+      ]
+    }
+  }
+}
