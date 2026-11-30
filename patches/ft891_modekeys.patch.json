@@ -1,0 +1,27 @@
+{
+  "name": "FT-891 Per-Mode Soft Keys",
+  "version": "1.0",
+  "note": "[A]/[B]/[C] soft-key assignments switch automatically with operating mode. 4 classes (SSB/CW/DATA-RTTY/FM-AM) each keep their own A/B/C triple; editable in-mode with the stock hold-key+MULTI UI. Hook: the main task loop's `jsr 0x2935A` at 0x15EE is redirected to _modekeys (0x2F600), which re-issues 0x2935A then, when the mode class changed, saves live 0xFF8CEE/EF/F0 to the old class's FRAM slot and loads the new class's. Runs every loop pass so it catches mode changes from any source. Operating mode = 0xFF2070&0x0F. 4x3-byte class table FRAM 0x5602, seed-magic 'M' @0x5600 (first boot seeds all 4 from current assignments). Cold-boot detect = 2-byte RAM magic 0xA55A @0xFF8F0A. RAM 0xFF8F08 + magic word 0xFF8F0A/0B + scratch 0xFF8F0C + 0xFF8F0D. Stacks with band_updown (0xCE82) and ifshift_preserve (0x3202/0x323c). Author's own code; apply to your own official firmware. Source modekeys.s.",
+  "targets": {
+    "main": {
+      "base_name": "AH065_M_V0110.bin",
+      "base_size": 393216,
+      "base_sha256": "ce63d753f453a4de60cde100afaa1da607779b22af7dbd037187277e506272a3",
+      "result_sha256": "197fca74afee2d7df0aeaf72d860342fb7c8d9e5777e03120e9e1491e52d1f3c",
+      "regions": [
+        {
+          "offset": "0x15ee",
+          "expect": "5e02935a",
+          "hex": "5e02f600",
+          "note": "main task loop: jsr 0x2935A -> jsr _modekeys (0x2F600)"
+        },
+        {
+          "offset": "0x2f600",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "hex": "5e02935a01006df001006df101006df201006df36b2000ff8f0a7920a55a46045a02f6b87900a55a6ba000ff8f0af8ff6aa800ff8f0879015600790200017a0300ff8f0c5e00379c6a2800ff8f0ca84d46045a02f6b879015602790200037a0300ff8cee5e00387c79015605790200037a0300ff8cee5e00387c79015608790200037a0300ff8cee5e00387c7901560b790200037a0300ff8cee5e00387cf84d6aa800ff8f0c79015600790200017a0300ff8f0c5e00387c6a2800ff2070e80ffa00a8024514fa01a804450efa03a8064508fa02a80a4502fa006aaa00ff8f0d6a2800ff8f081ca84736a80444105542790200037a0300ff8cee5e00387c6a2800ff8f0d552c790200037a0300ff8cee5e00379c6a2800ff8f0d6aa800ff8f0801006d7301006d7201006d7101006d70547017500d0109110901791156025470",
+          "note": "cave: _modekeys (320 B). FRAM table 0x5602 (4x3), magic 'M' @0x5600; RAM 0xFF8F08 + word magic 0xFF8F0A. Source modekeys.s."
+        }
+      ]
+    }
+  }
+}
