@@ -9,4 +9,4 @@ from_hex	to_hex	size_bytes	patch	notes
 0x2F2D0	0x2F2D8	8	FT-891 QUICK DIAL Fine Steps	qd_cat_rd: CAT EX1401 read, 3-bit mask
 0x2F2E0	0x2F340	96	FT-891 WAIT Defer (FC-50 scanning)	wait_cave: defer [WAIT] overlay while main dial moving (dial-counter 0xff23c4 + holdoff 0xff8f00/01)
 0x2F480	0x2F532	178	FT-891 Band Up/Down	bandkeys: tap [BAND]=up / [FAST]+[BAND]=down via 0xAB9A (hook @0xCE82, dir 0xFF2016.2, state RAM 0xFF8F02)
-0x2F540	0x2F5E0	160	FT-891 IF-SHIFT/WIDTH preserve	ifshift_preserve: snapshot/restore filter records 0xFF207B-20A2 across band change (hook @0xAB9A + wrap jsr 0x324a @0x3202,0x323c; token 0xFF8F1E, buf 0xFF8F20-47)
+0x2F540	0x2F596	86	FT-891 IF-SHIFT/WIDTH preserve	ifshift_preserve v3.1: wrap BOTH jsr 0x324a sites (@0x3202,0x323c -> _ifs_keep@0x2F540) to snapshot/restore active filter record 0xFF207B-2085 (flags+WIDTH 0xFF2081+SHIFT word 0xFF2082/83) across band change; scratch buf 0xFF8F20-2A

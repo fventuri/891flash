@@ -1,37 +1,31 @@
 {
   "name": "FT-891 IF-SHIFT/WIDTH preserve across band change",
-  "version": "1.0",
-  "note": "Keeps IF SHIFT and IF WIDTH (per-mode DSP filter records 0xFF207B..0xFF20A2) from resetting to defaults on a band change. Entry hook on band worker 0xAB9A snapshots the records to scratch 0xFF8F20 and arms a magic token 0xFF8F1E=0xA55A; both `jsr 0x324a` sites (the DSP-filter reset, 0x3202 + 0x323c) are wrapped to restore the snapshot when armed, then disarm. Only band changes pass through 0xAB9A, so mode changes still reset normally. Standalone: does NOT modify the band up/down patch and works with or without it. Author's own code; apply to your own official firmware. Source: ifshift_preserve.s.",
+  "version": "3.1",
+  "note": "Keeps IF SHIFT and IF WIDTH from being reset to defaults on a band change. v3.1 is a full hardware-traced re-target (v1.0/v1.1/v2.0 hooked routines that the real band path bypassed). The reset is routine 0x324a, reached ONLY from its two call sites 0x3202 and 0x323c (both inside the VFO-apply 0x3156); a whole-firmware search finds no other caller. Each site's `jsr 0x324a` is redirected to _ifs_keep (0x2F540), which snapshots the active DSP-filter record 0xFF207B..0xFF2085 (flags + WIDTH 0xFF2081 + SHIFT word 0xFF2082/83) to scratch 0xFF8F20, runs the stock reset, then restores the snapshot so the following apply pushes the user's values to the DSP. The SFT/WDH 'engaged' highlight is preserved too. Each band keeps its own width/shift. Mode changes do not run the reset body and cold boot restores from NVM, so both are unaffected. Standalone; stacks with band up/down, voltmeter, etc. Author code; apply to your own official firmware. Source: ifshift_preserve.s.",
   "targets": {
     "main": {
       "base_name": "AH065_M_V0110.bin",
       "base_size": 393216,
       "base_sha256": "ce63d753f453a4de60cde100afaa1da607779b22af7dbd037187277e506272a3",
-      "result_sha256": "e6934d70180f6fcf9c3a20321a179e49be30cfc7cc57627cdd19f439b7670a2d",
+      "result_sha256": "a2a8eef589f82fef146c597b5b6ffa21664de75f30d755acbba9a43a19f96e62",
       "regions": [
-        {
-          "offset": "0xab9a",
-          "expect": "6df05e003a52",
-          "hex": "5a02f5400000",
-          "note": "Hook band worker 0xAB9A: replace `push r0; jsr 0x3a52` with `jmp _ifs_entry (0x2F540)` + nop. Cave re-runs the displaced push+jsr then resumes at 0xABA0."
-        },
         {
           "offset": "0x3202",
           "expect": "5e00324a",
-          "hex": "5e02f58c",
-          "note": "Wrap `jsr 0x324a` (DSP-filter reset) -> `jsr _ifs_restore (0x2F58C)`."
+          "hex": "5e02f540",
+          "note": "Wrap jsr 0x324a (DSP-filter reset) -> jsr _ifs_keep (0x2F540)."
         },
         {
           "offset": "0x323c",
           "expect": "5e00324a",
-          "hex": "5e02f58c",
-          "note": "Wrap second `jsr 0x324a` site -> `jsr _ifs_restore (0x2F58C)`."
+          "hex": "5e02f540",
+          "note": "Wrap second jsr 0x324a site -> jsr _ifs_keep (0x2F540)."
         },
         {
           "offset": "0x2f540",
-          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-          "hex": "01006df101006df201006df301006df47a0100ff207b7a0200ff8f20fb286c1c68ac0b721a0b46f67903a55a6ba300ff8f1e01006d7401006d7301006d7201006d716df05e003a525a00aba05e00324a01006df36b2300ff8f1e7923a55a463a01006df101006df201006df4790300006ba300ff8f1e7a0100ff8f207a0200ff207bfb286c1c68ac0b721a0b46f601006d7401006d7201006d7101006d735470",
-          "note": "cave: _ifs_entry (@0x2F540) + _ifs_restore (@0x2F58C), 160 B. Scratch RAM: token 0xFF8F1E, snapshot 0xFF8F20..0xFF8F47. Source ifshift_preserve.s."
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          "hex": "01006df101006df201006df301006df47a0100ff207b7a0200ff8f20fb0b6c1c68ac0b721a0b46f65e00324a7a0100ff8f207a0200ff207bfb0b6c1c68ac0b721a0b46f601006d7401006d7301006d7201006d715470",
+          "note": "cave: _ifs_keep (@0x2F540), 86 B. Scratch snapshot 0xFF8F20..0xFF8F2A. Source ifshift_preserve.s."
         }
       ]
     }
