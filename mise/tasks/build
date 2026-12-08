@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+#MISE description="Build the four Go tools into dist/"
+set -euo pipefail
+
+CGO_ENABLED=0 go build -o dist/ ./cmd/...

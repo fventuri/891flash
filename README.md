@@ -66,6 +66,35 @@ Releases (zips for linux/amd64, linux/arm64, windows/amd64, darwin/arm64, plus a
 `SHA256SUMS.txt`) are built automatically by GitHub Actions on a `v*` tag —
 see [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
+### Optional contributor setup with mise
+
+The Go commands above work without mise. If you use
+[mise](https://mise.jdx.dev/), it can install the pinned Go version and run
+the same checks as release CI:
+
+```sh
+mise install
+mise run check
+mise run build   # binaries go in dist/
+```
+
+To rebuild an assembly-only patch and compare it to the published bytes:
+
+```sh
+mise run patch:verify ifshift
+```
+
+The verifier supports `bandupdown`, `ifshift`, `modekeys`, `quickdial`, and
+`waitdefer`. On the first run mise builds and caches GNU Binutils for
+`h8300-elf` from a checksum-pinned source archive. This uses a native C
+compiler and Make (Xcode Command Line Tools on macOS, or your Linux distro's
+build tools), plus Python 3 for the verifiers. The Go build does not need
+the H8 tools, and verification does not need Yaesu firmware or a radio.
+Patches that use C or DSP assembly still need their own toolchains.
+
+To use the H8 tools separately, run `mise -E h8 install` and
+`mise -E h8 exec -- h8300-elf-ld -V`.
+
 ## Repository layout
 
 ```
