@@ -43,7 +43,7 @@ jobs:
             os=$1; arch=$2; ext=$3
             name="891flash-${VERSION}-${os}-${arch}"
             stage="dist/${name}"
-            mkdir -p "$stage/patches" "$stage/docs"
+            mkdir -p "$stage/patches" "$stage/docs" "$stage/examples"
             for t in $TOOLS; do
               echo "  $name: $t"
               CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
@@ -53,6 +53,8 @@ jobs:
             cp patches/README.md "$stage/patches/"
             cp docs/QUICKSTART.md "$stage/README.md"
             cp docs/CREATING_A_PATCH.md docs/CAVE_ALLOCATION.md docs/cave_main.tsv docs/cave_panel.tsv "$stage/docs/"
+            cp docs/ZS_SCOPE_PROTOCOL.md "$stage/docs/"
+            cp examples/ft891_scope.py examples/README.md "$stage/examples/"
             cp LICENSE "$stage/"
             ( cd dist && zip -qr "${name}.zip" "${name}" && rm -rf "${name}" )
           }

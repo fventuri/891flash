@@ -98,10 +98,43 @@ if cur<hi: print(f'free [0x{cur:05X}, 0x{hi:05X}) ({hi-cur} B)')
 
 ---
 
-## Current allocations (2026-09-12)
+## Large features live high in the cave
 
-- **MAIN:** voltmeter routine `[0x2F130, 0x2F15A)` (42 B). ~196 KB still free above it.
+Most patches are small and cluster in the low cave just above `0x2F12E`. A large
+feature should claim a span **above** them so it stacks freely:
+
+- **FT-891 DSP-FFT Scope (ZS CAT)** is a five-cave feature occupying `[0x2F860, 0x300D6)`
+  (MAIN) — entirely above the highest small-patch cave (IF-SHIFT, ends `0x2F596`). It
+  therefore **stacks** with QUICK DIAL, WAIT Defer, Band Up/Down, IF-SHIFT/WIDTH preserve
+  and the voltmeter (verified with the apply-time collision check). Its `caveA`/`caveB`
+  were originally placed at `0x2F200`/`0x2F300` and overlapped the small patches; they were
+  **moved up** (to `0x2FD00`/`0x2FE00`, bytes unchanged) specifically to make the scope
+  stackable. The relocated MAIN image is a mechanical move of the hardware-verified logic —
+  a flash-test is recommended before relying on it. The DSP target is unaffected.
+
+## The DSP image (`.dat`)
+
+The DSP board is **not** a 0x60000 flash arena — it is a TI boot-table `.dat`
+(`AH065_V0205.dat`), a header followed by load records terminated by a zero record. There
+is no erased-`0xFF` cave; instead a DSP patch **appends a new record** (the cave, load
+address `0x1183F000`) and the file **grows**. The patch format handles this with a `"dat"`
+target (see [`CREATING_A_PATCH.md`](CREATING_A_PATCH.md)):
+
+- the new boot-table **length + checksum** header bytes (offsets `0x00`/`0x04`) are carried
+  as ordinary regions, so the tools need no DSP-checksum logic and ship no Yaesu bytes;
+- the appended cave is a single region at `offset == base_size`.
+
+Only one DSP patch exists today (the scope's `dsp` target), so there is no DSP cave ledger;
+if a second DSP mod appears, give it a distinct load address and add a `cave_dsp.tsv`.
+
+## Current allocations (updated 2026-12-07)
+
+- **MAIN:** voltmeter `[0x2F130, 0x2F15A)`; QUICK DIAL `[0x2F160, 0x2F2D8)` (several);
+  WAIT Defer `[0x2F2E0, 0x2F340)`; Band Up/Down `[0x2F480, 0x2F532)`; IF-SHIFT/WIDTH
+  `[0x2F540, 0x2F596)`; **DSP-FFT Scope** `[0x2F860, 0x300D6)` (stacks — see above).
 - **PANEL:** voltmeter routine `[0x0C640, 0x0C73E)` (254 B). ~334 KB still free above it.
+- **DSP:** DSP-FFT Scope cave, record at load `0x1183F000` (grows `AH065_V0205.dat`
+  124260 → 127988 B).
 - A custom boot logo (via `ft891customlogo`) is in-place (panel `0x09AE8`, 184 B) —
   it consumes no cave.
 

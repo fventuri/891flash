@@ -26,3 +26,7 @@ AH065_*.SFL
 # Editor / OS cruft
 .DS_Store
 *.swp
+
+# Python cache (examples/)
+__pycache__/
+*.pyc

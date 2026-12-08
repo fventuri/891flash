@@ -71,11 +71,20 @@ type Region struct {
 }
 
 type Target struct {
-	BaseName     string   `json:"base_name"`
-	BaseSize     int      `json:"base_size"`
-	BaseSHA256   string   `json:"base_sha256"`
-	ResultSHA256 string   `json:"result_sha256"`
-	Regions      []Region `json:"regions"`
+	BaseName     string `json:"base_name"`
+	BaseSize     int    `json:"base_size"`
+	BaseSHA256   string `json:"base_sha256"`
+	ResultSHA256 string `json:"result_sha256"`
+	// Format selects the image container:
+	//   "" / "flat" — a fixed 0x60000 MAIN/PANEL flash image (.bin or .SFL).
+	//   "dat"       — a variable-length TI DSP boot table (AH065_V0205.dat) that a
+	//                 patch may GROW. Its length+checksum header bytes (offsets
+	//                 0x00/0x04) are carried as ordinary regions, and any bytes
+	//                 appended past base_size live in a single region at
+	//                 offset==base_size — so the tool needs no DSP-checksum logic.
+	Format     string   `json:"format,omitempty"`
+	ResultSize int      `json:"result_size,omitempty"` // dat only: file length after patching
+	Regions    []Region `json:"regions"`
 }
 
 type PatchFile struct {
@@ -475,18 +484,20 @@ func loadPatch(path string) (*PatchFile, error) {
 func detectType(path, override string) (string, error) {
 	if override != "" {
 		switch strings.ToLower(override) {
-		case "bin", "sfl":
+		case "bin", "sfl", "dat":
 			return strings.ToLower(override), nil
 		}
-		return "", fmt.Errorf("-type must be bin or sfl")
+		return "", fmt.Errorf("-type must be bin, sfl or dat")
 	}
 	switch strings.ToLower(filepath.Ext(path)) {
 	case ".sfl":
 		return "sfl", nil
 	case ".bin":
 		return "bin", nil
+	case ".dat":
+		return "dat", nil
 	}
-	return "", fmt.Errorf("cannot tell file type of %q from its extension; pass -type bin|sfl", path)
+	return "", fmt.Errorf("cannot tell file type of %q from its extension; pass -type bin|sfl|dat", path)
 }
 
 // ---------------------------------------------------------------------------
@@ -519,12 +530,16 @@ func cmdPatch(args []string) error {
 
 	var image []byte
 	var header [][]byte
-	if ftype == "sfl" {
+	switch ftype {
+	case "sfl":
 		image, header, err = decodeSFL(raw)
 		if err != nil {
 			return err
 		}
-	} else {
+	case "dat":
+		// DSP boot table: use the bytes exactly as they are — no 0x60000 padding.
+		image = append([]byte(nil), raw...)
+	default:
 		image, err = padImage(raw)
 		if err != nil {
 			return err
@@ -563,6 +578,15 @@ func cmdPatch(args []string) error {
 			t, name = &tt, tgt
 		}
 		baseMatches := t.BaseSHA256 != "" && t.BaseSHA256 == cur
+		// A "dat" (DSP) target may grow (or shrink) the file; resize to result_size
+		// first so the append region at offset==base_size lands in range. The correct
+		// length/checksum header bytes ride along as ordinary regions, so there is no
+		// DSP-checksum math here — applying the regions reproduces the exact image.
+		if t.Format == "dat" && t.ResultSize > 0 && t.ResultSize != len(image) {
+			resized := make([]byte, t.ResultSize)
+			copy(resized, image)
+			image = resized
+		}
 		if err := applyRegions(image, t.Regions, &written, !baseMatches, patchLabel(pf, pp)); err != nil {
 			return err
 		}
@@ -677,14 +701,45 @@ func cmdEncode(args []string) error {
 	return nil
 }
 
+// diffRegions returns the contiguous runs where mod differs from base over the
+// common prefix min(len(base), len(mod)). Each run records the original bytes as
+// `expect`, keeping the patch stackable. Bytes of mod beyond len(base) are an
+// append and are handled by the caller (a region at offset==len(base)).
+func diffRegions(base, mod []byte) []Region {
+	n := len(base)
+	if len(mod) < n {
+		n = len(mod)
+	}
+	var regions []Region
+	i := 0
+	for i < n {
+		if base[i] != mod[i] {
+			j := i
+			for j < n && base[j] != mod[j] {
+				j++
+			}
+			regions = append(regions, Region{
+				Offset: fmt.Sprintf("0x%x", i),
+				Expect: hex.EncodeToString(base[i:j]), // original bytes → keeps the patch stackable
+				Hex:    hex.EncodeToString(mod[i:j]),
+			})
+			i = j
+		} else {
+			i++
+		}
+	}
+	return regions
+}
+
 func cmdMake(args []string) error {
-	var basePath, modPath, outPath, label, baseName string
+	var basePath, modPath, outPath, label, baseName, format string
 	fs := newFlags("make")
-	fs.StringVar(&basePath, "base", "", "baseline (original) .bin")
-	fs.StringVar(&modPath, "mod", "", "modified .bin")
+	fs.StringVar(&basePath, "base", "", "baseline (original) image")
+	fs.StringVar(&modPath, "mod", "", "modified image")
 	fs.StringVar(&outPath, "patch", "", "patch JSON to create or update")
-	fs.StringVar(&label, "label", "", "target label, e.g. main|panel")
+	fs.StringVar(&label, "label", "", "target label, e.g. main|panel|dsp")
 	fs.StringVar(&baseName, "base-name", "", "base_name field (default: baseline filename)")
+	fs.StringVar(&format, "format", "", "image format: flat (0x60000 .bin/.SFL, default) or dat (variable-length DSP .dat)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -699,36 +754,62 @@ func cmdMake(args []string) error {
 	if err != nil {
 		return err
 	}
-	base, err := padImage(baseRaw)
-	if err != nil {
-		return err
-	}
-	mod, err := padImage(modRaw)
-	if err != nil {
-		return err
-	}
-
-	// Contiguous change runs.
-	var regions []Region
-	i := 0
-	for i < len(base) {
-		if base[i] != mod[i] {
-			j := i
-			for j < len(base) && base[j] != mod[j] {
-				j++
-			}
-			regions = append(regions, Region{
-				Offset: fmt.Sprintf("0x%x", i),
-				Expect: hex.EncodeToString(base[i:j]), // original bytes → keeps the patch stackable
-				Hex:    hex.EncodeToString(mod[i:j]),
-			})
-			i = j
+	if format == "" {
+		if strings.EqualFold(filepath.Ext(basePath), ".dat") || strings.EqualFold(filepath.Ext(modPath), ".dat") {
+			format = "dat"
 		} else {
-			i++
+			format = "flat"
 		}
 	}
+	if baseName == "" {
+		baseName = filepath.Base(basePath)
+	}
 
-	// Load or start the patch file, preserving the other target.
+	var target Target
+	switch format {
+	case "dat":
+		// Variable-length DSP boot table: diff the common prefix in place, and
+		// carry any growth as a single append region at offset==len(base). The new
+		// length/checksum header (offsets 0x00/0x04) falls out of the prefix diff.
+		regions := diffRegions(baseRaw, modRaw)
+		if len(modRaw) > len(baseRaw) {
+			regions = append(regions, Region{
+				Offset: fmt.Sprintf("0x%x", len(baseRaw)),
+				Hex:    hex.EncodeToString(modRaw[len(baseRaw):]), // appended tail: nothing in base to expect
+			})
+		} else if len(modRaw) < len(baseRaw) {
+			return fmt.Errorf("dat patch shrinks the image (%d -> %d); not supported", len(baseRaw), len(modRaw))
+		}
+		target = Target{
+			BaseName:     baseName,
+			BaseSize:     len(baseRaw),
+			BaseSHA256:   sha256hex(baseRaw),
+			ResultSHA256: sha256hex(modRaw),
+			Format:       "dat",
+			ResultSize:   len(modRaw),
+			Regions:      regions,
+		}
+	case "flat":
+		base, err := padImage(baseRaw)
+		if err != nil {
+			return err
+		}
+		mod, err := padImage(modRaw)
+		if err != nil {
+			return err
+		}
+		target = Target{
+			BaseName:     baseName,
+			BaseSize:     imageSize,
+			BaseSHA256:   sha256hex(base),
+			ResultSHA256: sha256hex(mod),
+			Regions:      diffRegions(base, mod),
+		}
+	default:
+		return fmt.Errorf("-format must be flat or dat")
+	}
+
+	// Load or start the patch file, preserving any other target.
 	pf := &PatchFile{
 		Name:    "FT-891 firmware patch",
 		Version: "1.0",
@@ -741,16 +822,7 @@ func cmdMake(args []string) error {
 			pf.Targets = map[string]Target{}
 		}
 	}
-	if baseName == "" {
-		baseName = filepath.Base(basePath)
-	}
-	pf.Targets[label] = Target{
-		BaseName:     baseName,
-		BaseSize:     imageSize,
-		BaseSHA256:   sha256hex(base),
-		ResultSHA256: sha256hex(mod),
-		Regions:      regions,
-	}
+	pf.Targets[label] = target
 
 	buf, err := json.MarshalIndent(pf, "", "  ")
 	if err != nil {
@@ -760,10 +832,10 @@ func cmdMake(args []string) error {
 		return err
 	}
 	nb := 0
-	for _, r := range regions {
+	for _, r := range target.Regions {
 		nb += len(r.Hex) / 2
 	}
-	fmt.Printf("Wrote target %q to %s: %d regions, %d bytes changed\n", label, outPath, len(regions), nb)
+	fmt.Printf("Wrote target %q (%s) to %s: %d regions, %d bytes changed\n", label, format, outPath, len(target.Regions), nb)
 	return nil
 }
 
@@ -774,8 +846,11 @@ func cmdMake(args []string) error {
 func defaultOut(inPath, ftype string) string {
 	ext := filepath.Ext(inPath)
 	stem := strings.TrimSuffix(inPath, ext)
-	if ftype == "sfl" {
+	switch ftype {
+	case "sfl":
 		return stem + "_patched.SFL"
+	case "dat":
+		return stem + "_patched.dat"
 	}
 	return stem + "_patched.bin"
 }
@@ -817,19 +892,22 @@ func main() {
 }
 
 func usage() {
-	fmt.Fprint(os.Stderr, `ft891patch - apply a JSON firmware patch to an FT-891 .bin or .SFL
+	fmt.Fprint(os.Stderr, `ft891patch - apply a JSON firmware patch to an FT-891 .bin, .SFL or DSP .dat
 
 Usage:
-  ft891patch patch  -patch p.json [-patch q.json ...] -in FILE(.bin|.SFL) [-out FILE] [-target main|panel] [-type bin|sfl]
+  ft891patch patch  -patch p.json [-patch q.json ...] -in FILE(.bin|.SFL|.dat) [-out FILE] [-target main|panel|dsp] [-type bin|sfl|dat]
   ft891patch decode -in FILE.SFL  [-out FILE.bin]
   ft891patch encode -in FILE.bin  [-out FILE.SFL] [-firm V0110] [-rcode YR] [-date YYYY/MM/DD]
-  ft891patch make   -base ORIG.bin -mod MOD.bin -patch p.json -label main [-base-name NAME]
+  ft891patch make   -base ORIG -mod MOD -patch p.json -label main|panel|dsp [-format flat|dat] [-base-name NAME]
 
-'patch' auto-detects .bin vs .SFL and auto-selects the matching target by the
-base image's SHA-256. For an .SFL it decodes, patches, and re-encodes a valid
-SFL (checksum refreshed) that YFSW023 will accept. Repeat -patch to STACK several
-independent patches onto one image (applied in order; each is checked against the
-bytes it expects, and patches that touch the same bytes are rejected as a conflict).
-Apply only to firmware you obtained yourself; the patch carries no Yaesu code.
+'patch' auto-detects the file type (.bin / .SFL / DSP .dat) and auto-selects the
+matching target by the base image's SHA-256. For an .SFL it decodes, patches, and
+re-encodes a valid SFL (checksum refreshed) that YFSW023 will accept. A DSP .dat
+target may GROW (the FFT-scope cave is appended); its length/checksum header bytes
+are carried in the patch, so no Yaesu code and no checksum math are needed. Repeat
+-patch to STACK several independent flat patches onto one image (applied in order;
+each is checked against the bytes it expects, and patches that touch the same bytes
+are rejected as a conflict). Apply only to firmware you obtained yourself; the patch
+carries no Yaesu code.
 `)
 }

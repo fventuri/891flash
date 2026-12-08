@@ -338,7 +338,7 @@ function renderTargets() {
   if (avail.length === 0) { row.innerHTML = '<span class="muted">Choose firmware first.</span>'; st.target = null; updateFlashEnabled(); return; }
   if (!avail.includes(st.target)) st.target = avail[0];
   for (const t of avail) {
-    const nsel = (t !== 'dsp') ? st.selected.filter((nm) => st.patches[nm].targets[t]).length : 0;
+    const nsel = st.selected.filter((nm) => st.patches[nm].targets[t]).length;
     const patchNote = nsel ? ` + ${nsel} patch${nsel > 1 ? 'es' : ''}` : '';
     const l = document.createElement('label');
     l.innerHTML = `<input type="radio" name="ftgt" value="${t}" ${t === st.target ? 'checked' : ''}> ${t.toUpperCase()}${patchNote}`;
@@ -360,14 +360,17 @@ $('clear').addEventListener('click', () => { logEl.textContent = ''; $('bar').va
 async function buildImage(t) {
   const src = st.fw[t];
   let image;
-  if (src.bin) image = await readBytes(src.bin);
-  else {
+  if (t === 'dsp') {
+    image = await readBytes(src.dat);        // DSP .dat: variable-length boot table, used as-is
+  } else if (src.bin) {
+    image = await readBytes(src.bin);
+  } else {
     const dec = decodeSFL(await readBytes(src.sfl));
     if (dec.expected !== null && dec.checksum !== dec.expected) throw new Error(`${src.sfl.name}: header CHECK SUM mismatch`);
     log(`decoded ${t.toUpperCase()} from ${src.sfl.name} (${dec.records} records)`, 'muted');
     image = dec.image;
   }
-  if (image.length !== FIRMWARE_SIZE) throw new Error(`${t} image is ${image.length} bytes, expected ${FIRMWARE_SIZE}`);
+  if (t !== 'dsp' && image.length !== FIRMWARE_SIZE) throw new Error(`${t} image is ${image.length} bytes, expected ${FIRMWARE_SIZE}`);
   const entries = st.selected
     .filter((nm) => st.patches[nm].targets[t])
     .map((nm) => ({ patch: st.patches[nm], name: st.patches[nm].name || nm, target: t }));
@@ -386,10 +389,7 @@ $('flash').addEventListener('click', async () => {
   let tr = null;
   try {
     let firmware = null;
-    if (!dry) {
-      if (t === 'dsp') firmware = await readBytes(st.fw.dsp.dat);
-      else firmware = await buildImage(t);
-    }
+    if (!dry) firmware = await buildImage(t);   // applies any ticked patches (MAIN/PANEL/DSP)
     tr = new WebSerialTransport(st.port);
     log(`=== ${t.toUpperCase()} ${dry ? 'DRY RUN' : 'FLASH'} ===`);
     if (t === 'dsp') await flashDsp(tr, { firmware, dryRun: dry, ui });

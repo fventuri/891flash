@@ -10,3 +10,8 @@ from_hex	to_hex	size_bytes	patch	notes
 0x2F2E0	0x2F340	96	FT-891 WAIT Defer (FC-50 scanning)	wait_cave: defer [WAIT] overlay while main dial moving (dial-counter 0xff23c4 + holdoff 0xff8f00/01)
 0x2F480	0x2F532	178	FT-891 Band Up/Down	bandkeys: tap [BAND]=up / [FAST]+[BAND]=down via 0xAB9A (hook @0xCE82, dir 0xFF2016.2, state RAM 0xFF8F02)
 0x2F540	0x2F596	86	FT-891 IF-SHIFT/WIDTH preserve	ifshift_preserve v3.1: wrap BOTH jsr 0x324a sites (@0x3202,0x323c -> _ifs_keep@0x2F540) to snapshot/restore active filter record 0xFF207B-2085 (flags+WIDTH 0xFF2081+SHIFT word 0xFF2082/83) across band change; scratch buf 0xFF8F20-2A
+0x2F860	0x2F928	200	FT-891 DSP-FFT Scope (ZS CAT)	caveSCOPE: cooperative [FF][B0] poll sender. [STACKABLE — the whole ZS scope sits in [0x2F860,0x300D6), above every other patch's cave (ifshift ends 0x2F596).]
+0x2FA00	0x2FA44	68	FT-891 DSP-FFT Scope (ZS CAT)	caveCMD: new-verb parser pre-check ("ZS" -> caveB @0x2FE00), hook @0x192da
+0x2FB00	0x2FCA0	416	FT-891 DSP-FFT Scope (ZS CAT)	caveCHUNK: CHUNKCAP spectrum-frame capture, double-buffered -> 0xff6200
+0x2FD00	0x2FD62	98	FT-891 DSP-FFT Scope (ZS CAT)	caveA: RX-ISR hook body (routes CHUNKCAP / peek / stock), hook @0x2031e. Moved up from 0x2F200 for stacking; bytes unchanged.
+0x2FE00	0x300D6	726	FT-891 DSP-FFT Scope (ZS CAT)	caveB: "ZS" CAT dispatch (ZS1/ZS2/ZS3/ZS7) + shared reply emitter. Moved up from 0x2F300 for stacking; bytes unchanged.

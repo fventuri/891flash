@@ -115,8 +115,17 @@ export async function applyPatch(image, patch, opts = {}) {
       `  patch targets: ${Object.keys(patch.targets || {}).join(', ')}\n` +
       `  (wrong firmware version, or already patched?)`);
 
-  const patched = image.slice(); // copy; leave the original intact
-  applyRegions(patched, sel.target.regions || [], { label: patch.name });
+  let patched = image.slice(); // copy; leave the original intact
+  const t = sel.target;
+  // A "dat" (DSP) target may grow/shrink the file; resize to result_size first so an
+  // append region at offset==base_size lands in range. Its length/checksum header bytes
+  // ride along as ordinary regions, so there is no DSP-checksum math here.
+  if (t.format === 'dat' && t.result_size && t.result_size !== patched.length) {
+    const resized = new Uint8Array(t.result_size);
+    resized.set(patched.subarray(0, Math.min(patched.length, t.result_size)));
+    patched = resized;
+  }
+  applyRegions(patched, t.regions || [], { label: patch.name });
 
   const resultHash = await sha256hex(patched);
   if (sel.target.result_sha256 && sel.target.result_sha256 !== resultHash)
@@ -143,7 +152,7 @@ export async function applyPatch(image, patch, opts = {}) {
  * @returns {Promise<{image:Uint8Array, applied:Array<{name:string,resultHash:string}>}>}
  */
 export async function applyPatches(image, entries) {
-  const running = image.slice();
+  let running = image.slice();
   const written = [];
   const applied = [];
   // keep only patches that actually touch this target, in the given order
@@ -153,6 +162,14 @@ export async function applyPatches(image, entries) {
     const label = name || patch.name || 'patch';
     const curHash = await sha256hex(running);
     const baseMatches = t.base_sha256 && t.base_sha256 === curHash;
+    // A "dat" (DSP) target may grow/shrink the file; resize to result_size BEFORE applying
+    // so the append region at offset==base_size is in range. (Compute the base hash first,
+    // above, while the image is still the original size.)
+    if (t.format === 'dat' && t.result_size && t.result_size !== running.length) {
+      const resized = new Uint8Array(t.result_size);
+      resized.set(running.subarray(0, Math.min(running.length, t.result_size)));
+      running = resized;
+    }
     applyRegions(running, t.regions || [], { written, requireExpect: !baseMatches, label });
     const resultHash = await sha256hex(running);
     if (relevant.length === 1 && t.result_sha256 && t.result_sha256 !== resultHash)

@@ -13,7 +13,7 @@ format, how to author one, and how to keep it stackable with other patches.
   "version": "1.0",
   "note": "What it does; that it carries no Yaesu firmware.",
   "targets": {
-    "main": {                       // a board: "main", "panel" (DSP not yet)
+    "main": {                       // a board: "main", "panel", or "dsp"
       "base_name": "AH065_M_V0110.bin",
       "base_size": 393216,
       "base_sha256": "…",           // SHA-256 of the exact official image this targets
@@ -23,6 +23,20 @@ format, how to author one, and how to keep it stackable with other patches.
       ]
     }
   }
+}
+```
+
+The default target is a **flat** 0x60000 MAIN/PANEL image. A DSP target adds two fields:
+
+```jsonc
+"dsp": {
+  "format": "dat",                  // variable-length TI boot table (AH065_V0205.dat)
+  "base_name": "AH065_V0205.dat",
+  "base_size": 124260,              // the stock .dat length
+  "result_size": 127988,            // the .dat length AFTER patching (it may grow)
+  "base_sha256": "…",
+  "result_sha256": "…",
+  "regions": [ … ]                  // see "DSP (dat) targets" below
 }
 ```
 
@@ -39,6 +53,25 @@ original bytes it overwrites) is optional but recommended — see *Stacking* bel
   place yours where no other patch has claimed. See
   [`CAVE_ALLOCATION.md`](CAVE_ALLOCATION.md) and the ledgers
   [`cave_main.tsv`](cave_main.tsv) / [`cave_panel.tsv`](cave_panel.tsv).
+
+### DSP (`dat`) targets
+
+The DSP board is a TI boot-table `.dat`, not a fixed flat image, so a `dat` target
+(`"format": "dat"`) works a little differently:
+
+- It may **grow** the file — the new boot-table **length** and **checksum** header bytes
+  (offsets `0x00` and `0x04`) are captured as ordinary regions, so the tools need no
+  DSP-checksum math and still ship no Yaesu firmware.
+- Bytes appended past the original end live in a single region at **`offset == base_size`**
+  (it carries no `expect`, since there is nothing in the base there). `result_size` records
+  the patched length.
+- In practice a DSP mod is a new boot record (the "cave", a fixed load address) plus a few
+  in-place redirect bytes — see `../patch-src/scope/` for a worked example. Because the
+  append region has no `expect`, `dat` patches are **single-patch** (not stackable); apply
+  one to a clean stock `.dat`.
+
+Build a `dat` patch exactly like a flat one — `ft891patch make` auto-detects `.dat`
+(or pass `-format dat`) and writes the `format`/`result_size` fields for you.
 
 ### Safety the tools enforce
 

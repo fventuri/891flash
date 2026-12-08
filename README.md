@@ -76,6 +76,7 @@ cmd/
   ft891customlogo/ generate a boot-logo patch from a PNG
 patches/           the available patches (JSON) — see patches/README.md
 patch-src/         source code for each patch, with build + verify steps
+examples/          reference client code (e.g. a DSP-FFT scope panadapter)
 docs/              patch format, how to create a patch, cave-space bookkeeping
 ```
 

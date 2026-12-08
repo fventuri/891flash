@@ -1,0 +1,659 @@
+{
+  "name": "FT-891 DSP-FFT Scope (ZS CAT)",
+  "version": "1.0",
+  "note": "FT-891 ~24 kHz DSP-FFT panadapter read over CAT. MAIN adds a new ZS CAT verb (arm/read a 512-bin spectrum frame); DSP adds a 1024-pt FFT spectrum engine with a 3 kHz fixed-comb fix. Contains ONLY the mod author's own bytes plus SHA-256/size fingerprints of the firmware it targets - no Yaesu firmware. The main target is a flat 0x60000 image; the dsp target is a variable-length DSP .dat this patch grows (its length+checksum header bytes are carried in the patch). Apply to your own official firmware. See docs/ZS_SCOPE_PROTOCOL.md and patch-src/scope/.",
+  "targets": {
+    "dsp": {
+      "base_name": "AH065_V0205.dat",
+      "base_size": 124260,
+      "base_sha256": "c5ca7361d8baa5891994c54baf94b1f879a7e504bc2a3f8f3e4181c7f7d53600",
+      "result_sha256": "ecb7f23e335c3759a2c8b412ec23c0ea8de595b3d982d13f5e6a5894388ccf80",
+      "format": "dat",
+      "result_size": 127988,
+      "regions": [
+        {
+          "offset": "0x0",
+          "hex": "f4f3",
+          "expect": "64e5"
+        },
+        {
+          "offset": "0x4",
+          "hex": "55a7a9",
+          "expect": "9555a6"
+        },
+        {
+          "offset": "0xcb40",
+          "hex": "139c60",
+          "expect": "931a01"
+        },
+        {
+          "offset": "0x1e560",
+          "hex": "880e",
+          "expect": "0000"
+        },
+        {
+          "offset": "0x1e564",
+          "hex": "00f08311f654bc01a8097f00e8c108001402800200600000580a9400900800800080000058a3800234028002280a7f00e8c108001402000200600000f4543c02106d0000008000002afa79026ac008026203100062818501f4543c02d8089000106e0080008000000818130328097f00e8c108001402800200600000580a9400101200800080000058a3800234028002588a98001056008000800000586a9800105b00800080000028588001786a98009046018000800000a87f8000782a9800a800808234028082905b008000800000280a7f00e8c1080034020003a8097f00e8c10800a800800234028002905700000080000028007f00e8c108001402800200600000582a9400103f00900080000028017f00e8c1080014028002006000002806ff03e8c1880378e0140434022003582094023402800258aa9400904a00900080000028007f00e8c1080058a380023402800228017f00e8c10800340280022806ff03e8c1880314361c000060000014369c000060000014361c010060000014369c010060000014369c0400600000a00c8500a00c0a01a00c8f01f80f0400f80f0800f80f0c00a0e983001098008000800000a0c98300582a040190ac00a00080000008ce01002800800068c08800f80f040028047f01e8c10801740208002880ff00e8c18800782a0001904500a0008000002888ff00e8c18800782a000110b900a0008000002884ff00e8c18800782a0001107a00a000800000288cff00e8c18800782a0001904001a000800000c805000228a0ff00e8c18800782a1001085a83a4903c01a00080000028208000f8280501a00684a42800800068c28800f8208000f8280501a00684a4a8017f01e8c108013402880428027f01e8c1080158a300003402080028027f01e8c1080114020800a801ff01e8c1880114028c0000600000f8280001901a00b00080000028047f01e8c1080164028801006000007860800114020c02006000002a7079026ac00802620310006281860128027f01e8c108011402080000600000582000003402080090f4ff0f00800000a87f8001786a9800101100900080000028097f00e8c10800a800800234028002282e7f00e8c1080058a3800274028002900a00000080000028007f00e8c10800a80080023402800228017f00e8c1080058a38002340280029006000000800000282d00022a7079026ac0080262031000628183019002000000800000e4523c0200600000a8ff7f021002000000800000e4523c0200600000e652bc010060000062a38c00e4523c0200600000a87f000210feff0f0080000028097f00e8c108001402800200600000580a940010f9ff8f00800000282e7f01e8c10801640288010060000058208c017402880128fa8000f868840010f5ff9f0080000058a380017402880158a380023402800290f3ff0f0080000028005001e8c108012800820058a300007436080058e0870090ffff8f0080000028acae01e8c1880164028c020060000028005001e8c108012810800058a3800564021400006000007800ac05580900000060000074020800580095025800090158e0870090fdff8f00800000a0adac055809ac050060000028005001e8c1080128108000640208000060000038022c0000600000740208005800090158e0870010feff8f0080000028005002e8c108022a487002eac00802280001032a00b102eac08802620314006281860128005002e8c108022a0001022a60b502eac0880262031400628185012800d003e8c1880358009d0328808000a8008004a800000458a3000564021c0064229c0100600000000e0000006e8c010060000018020c0000600000600e280100600000d80f00a5a00624a458009d035820a40458e0870010faff8f0080000028107f01e8c10801a852000034360800282d000034360800a0092100343608003436080434360805a009290034360800a0092a0034360800a0092b003436080028107f00e8c1080028047f01e8c1080174020800a8017f01e8c10801280400003402080028027f01e8c1080158a30000340208009098ff0f0080000028acae01e8c1880164028c020060000028005001e8c1080128108000640214000060000074020800580095025880080158e0870090fdff8f0080000028107f01e8c108012829000034360800a82100003402080028107f00e8c1080028047f01e8c1080174020800a8017f01e8c10801280100003402080028027f01e8c1080158a30000340208009088ff0f0080000008ce01002800800068c08800f80f840228208000f8280501a00684a4580a2401a80080a4d80fa40028005001e8c10801640214000060000074020800588094025880080158e0870010feff8f0080000028107f01e8c10801a852000034360800282d00003402080028107f00e8c1080028047f01e8c1080174020800a8017f01e8c10801280100003402080028027f01e8c1080158a30000340208009074ff0f0080000008ce01002800800068c08800f80f040028108000f8280501a00684a4580a2401a80080a428005001e8c10801a852800034368800282d800034368800da1f240058a380051436800000600000343688007820ac055ae0030010010020008000000818af053402880528005000e8c1080028047f01e8c108017402080058602400a8017f01e8c108013402080028027f01e8c1080158a3000034020800905cff0f0080000028005001e8c108012800840058a300007436080058e0870010ffff8f0080000028acae01e8c1880164020c0000600000280c7f02e8c108027402100028005005e8c1080558a380052a10000128acae01e8c18801280c7f02e8c1080264029002006000002aa861006a00000064020c0000600000780a94000000000010030090008000005ae0030090feff2f0080000064028c0200600000740290022810800064021400006000007800ac05580900000060000074022800580095025800290558e0870010fdff8f008000005ae00b0190f2ff6f00800000a04dad055809ac050060000028005001e8c1080128008200640208000060000038022c0000600000740208005800090158e0870010ffff8f0080000028627f06e8ff1f062800800668809f0628627f07e8bf1f072887fd07e8bf9f0728005001e8c1080128008200008e39000040000038023c000040000000ae81010040000038a28d01004000006402080200600000008e0c020040000074020802d80fb807d80f00075800090158e0870010f9ff8f0080000028005002e8c108022a486802eac00802280002032a00b102eac08802620314006281860128005002e8c108022a0002022a60b502eac08802620314006281850128005002e8c1080228006003e8c1080328008100643610006436100100600000000e0000004e0801004000001802080000600000a089020028588201f8000c00a87f8001f8080c01a0060ca058a38001f868000158a300a03436180058e0870010f9ff8f008000002800e003e8c18803a8000004580aa100100c008000800000a0aca00478e02401148008001482880100600000f8608001a02d0c02780010023402080278600c0278800c02a06d10027800100234200802a04c0c0278800c02a06d100278001002342208025820200428088000f828200010f5ffcf00800000a8297f01e8c108011402880000600000580a8400100400800080000058a3000034020800101c00000080000028107f01e8c10801a852000034360800282d00003402080028107f00e8c1080028047f01e8c1080174020800a8017f01e8c10801280100003402080028027f01e8c1080158a300003402080090f8fe0f00800000282cff01e8c1880164020c03006000005820180374020c0328287f00e8c10800140280020060000028297f01e8c10801340288025820140228090001784a900058a3008234020002580a94001004009000800000a8297f01e8c10801a8000002340208021091ff0f0080000028297f00e8c1080014028002006000002800e003e8c18803a0ac1403a02c1404f8c0200378e0980328307f01e8c10801a852000034360800282d00003436080034368802d80f940528008104f8209904280f8000f8282400d80fa4c0280f0000f800040514361c0000600000343608007800ac0558e087009000008000800000d80a2800100400d00080000058a300003436080058e02b0510000000008000000818af053436880528307f00e8c10800f8408001a8017f01e8c108013402880128047f01e8c108017402080028027f01e8c1080158a300003402080090d0fe0f0080000028108000f8280501a00684a4a8008000f8282401a00684a4da1f240128005005e8c1080528acae01e8c1880164020c0000600000280c7f02e8c108027402100028acae01e8c18801280c7f02e8c1080264029002006000002aa861006a00000064020c0000600000780a94000000000010050090008000005ae0030090fcff2f0080000064028c02006000007402900228108000640214000060000074022800580095025880280558e0870010ffff8f008000005ae00b0190f4ff6f0080000028107f01e8c10801a852000034360800282d00003402080028107f00e8c1080028047f01e8c1080174020800a8017f01e8c10801280100003402080028027f01e8c1080158a300003402080090acfe0f0080000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    },
+    "main": {
+      "base_name": "AH065_M_V0110.bin",
+      "base_size": 393216,
+      "base_sha256": "ce63d753f453a4de60cde100afaa1da607779b22af7dbd037187277e506272a3",
+      "result_sha256": "3680161be7a6d409baf0f7f22548713fd80ce0e54fef9e857cdcf81b9b5a7c5d",
+      "regions": [
+        {
+          "offset": "0x192db",
+          "hex": "02fa00",
+          "expect": "019208"
+        },
+        {
+          "offset": "0x1ef57",
+          "hex": "02f860",
+          "expect": "01f05c"
+        },
+        {
+          "offset": "0x2031e",
+          "hex": "5a02fd00",
+          "expect": "01006df0"
+        },
+        {
+          "offset": "0x2f860",
+          "hex": "5e01f05c01006b2000",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f86a",
+          "hex": "2eba7a015a42b0c01f905860005c6a2800",
+          "expect": "ffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f87c",
+          "hex": "2eb1471a6a3000",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2f884",
+          "hex": "202c73505860007618886aa800",
+          "expect": "ffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f892",
+          "hex": "2eb16aa800",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2f898",
+          "hex": "2eb26a3000",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2f89e",
+          "hex": "202c73505860005c18886aa800",
+          "expect": "ffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f8ac",
+          "hex": "2eb2f8016aa800",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2f8b4",
+          "hex": "2eb1f8",
+          "expect": "ffffff"
+        },
+        {
+          "offset": "0x2f8b8",
+          "hex": "5c000048f8b05c000042f8306aa800",
+          "expect": "ffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f8c8",
+          "hex": "2e816a3800",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2f8ce",
+          "hex": "202c705054706a2800",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f8d8",
+          "hex": "2eb1472618886aa800",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f8e2",
+          "hex": "2eb16aa800",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2f8e8",
+          "hex": "2eb26a3800",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2f8ee",
+          "hex": "202c72506a3800",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2f8f6",
+          "hex": "202c72406a3800",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2f8fe",
+          "hex": "202c72305470790640006a3000",
+          "expect": "ffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f90d",
+          "hex": "64737046061b5646f254706aa800",
+          "expect": "ffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f91d",
+          "hex": "636a3800",
+          "expect": "ffffffff"
+        },
+        {
+          "offset": "0x2f923",
+          "hex": "6472705470",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fa00",
+          "hex": "5e0192086a2300",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fa08",
+          "hex": "81c86a2b00",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fa0e",
+          "hex": "81c97273a35a462cab53462801006d706a3800",
+          "expect": "ffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fa22",
+          "hex": "203470606a2b00",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fa2a",
+          "hex": "82046a3800",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fa30",
+          "hex": "203472007a000001934601006df05a02fe005470",
+          "expect": "ffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fb00",
+          "hex": "01006df101006df201006df36a2900",
+          "expect": "ffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fb10",
+          "hex": "2eb2a9004612a8a558600172f9016aa900",
+          "expect": "ffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fb22",
+          "hex": "2eb258000166a9014630a85a4712a8a55870015818996aa900",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fb3c",
+          "hex": "2eb25800014cf9026aa900",
+          "expect": "ffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fb48",
+          "hex": "2eb218996aa900",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fb50",
+          "hex": "2eb36aa900",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fb56",
+          "hex": "2eb8580001326a2900",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fb60",
+          "hex": "2eb3a900461ea812584000f66aa800",
+          "expect": "ffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fb70",
+          "hex": "2eb96aa800",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fb76",
+          "hex": "2eb8f9016aa900",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fb7e",
+          "hex": "2eb35800010aa91f44486a2a00",
+          "expect": "ffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fb8c",
+          "hex": "2eb9175217720fa303851032038110331ab20c9b1a0b175317730ab26a2b00",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fbac",
+          "hex": "2eb8088b6aab00",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fbb4",
+          "hex": "2eb87a2a020044087a1200",
+          "expect": "ffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fbc0",
+          "hex": "600068a80a096aa900",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fbca",
+          "hex": "2eb3580000be6a2a00",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fbd4",
+          "hex": "2eb81ca8586000860f9a6a2b00",
+          "expect": "ffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fbe2",
+          "hex": "2eb9ab00470610321a0b40f601006b2300",
+          "expect": "ffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fbf4",
+          "hex": "64047a230003",
+          "expect": "ffffffffffff"
+        },
+        {
+          "offset": "0x2fbfc",
+          "hex": "46081ab36aab00",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fc04",
+          "hex": "2eb601f064237a630003",
+          "expect": "ffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fc10",
+          "hex": "01006ba300",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fc16",
+          "hex": "64047a230003",
+          "expect": "ffffffffffff"
+        },
+        {
+          "offset": "0x2fc1e",
+          "hex": "586000406a2b00",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fc26",
+          "hex": "2eb70a0b6aab00",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fc2e",
+          "hex": "2eb7fb",
+          "expect": "ffffff"
+        },
+        {
+          "offset": "0x2fc32",
+          "hex": "6aab00",
+          "expect": "ffffff"
+        },
+        {
+          "offset": "0x2fc36",
+          "hex": "2eb67a0100",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fc3c",
+          "hex": "60007a0200",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fc42",
+          "hex": "62007903008001006d10010069a00b921b5346f26a2800",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fc5a",
+          "hex": "2eb76aa800",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fc60",
+          "hex": "640018996aa900",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fc68",
+          "hex": "2eb26aa900",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fc6e",
+          "hex": "2eb16a3800",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fc74",
+          "hex": "202c72506a3800",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fc7c",
+          "hex": "202c72406a3800",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fc84",
+          "hex": "202c72306aa900",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fc8c",
+          "hex": "2d4301006d7301006d7201006d7101006d705670",
+          "expect": "ffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fd00",
+          "hex": "01006df06a2800",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fd09",
+          "hex": "656a3800",
+          "expect": "ffffffff"
+        },
+        {
+          "offset": "0x2fd0f",
+          "hex": "6472606a2000",
+          "expect": "ffffffffffff"
+        },
+        {
+          "offset": "0x2fd16",
+          "hex": "2ea0460c6a2000",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fd1e",
+          "hex": "2eb1473c5a02fb0001006df16a2900",
+          "expect": "ffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fd2e",
+          "hex": "2ea16a2100",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fd34",
+          "hex": "2ea21c19441a175117717a1100",
+          "expect": "ffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fd42",
+          "hex": "2ed068986a2900",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fd4a",
+          "hex": "2ea10a096aa900",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fd52",
+          "hex": "2ea101006d7101006d7056705a020330",
+          "expect": "ffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fe00",
+          "hex": "6a2800",
+          "expect": "ffffff"
+        },
+        {
+          "offset": "0x2fe04",
+          "hex": "81caa83258700142a833587001aea837587002341aa27a0500",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fe1e",
+          "hex": "81cbfc08685888d0a80a450288f9e80f175017701072107201f064020b751a0c46e218bbfc02685888d0a80a450288f9e80f104b104b148b0b751a0c46e80cbb4602fb01ab184302fb186aab00",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fe6c",
+          "hex": "2ea2f8016aa800",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fe74",
+          "hex": "2ea001006ba200",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fe7c",
+          "hex": "2ea47a0e80001b7646fcf8006aa800",
+          "expect": "ffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fe8c",
+          "hex": "2ea1f8",
+          "expect": "ffffff"
+        },
+        {
+          "offset": "0x2fe90",
+          "hex": "5c000194f8045c00018e6a2800",
+          "expect": "ffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fe9e",
+          "hex": "2ea75c0001846a2800",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fea8",
+          "hex": "2ea65c00017a6a2800",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x2feb2",
+          "hex": "2ea55c0001706a2800",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x2febc",
+          "hex": "2ea45c0001660cb85c0001607a06000800006a2800",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fed2",
+          "hex": "2ea16a2000",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fed8",
+          "hex": "2ea21c0844041b7646ecf8006aa800",
+          "expect": "ffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fee8",
+          "hex": "2ea0f85a6aa800",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fef0",
+          "hex": "81c8f8536aa800",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x2fef8",
+          "hex": "81c96a2c00",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fefe",
+          "hex": "2ea17a0500",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2ff04",
+          "hex": "2ed07a0100",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2ff0a",
+          "hex": "81ca0ccc472c685a0ca811481148e80f8830a83a4502880768980b710ca8e80f8830a83a4502880768980b710b751a0c40d0f83b68986a2800",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2ff44",
+          "hex": "2ea1088888035a01936a1aa27a0500",
+          "expect": "ffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2ff54",
+          "hex": "81cbfc08685888d0a80a450288f9e80f175017701072107201f064020b751a0c46e218bbfc02685888d0a80a450288f9e80f104b104b148b0b751a0c46e80cbb4602fb01ab184302fb187a0100",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2ffa2",
+          "hex": "2ed00cbc0ccc470c682868980b720b711a0c40f06aab00",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2ffba",
+          "hex": "2ea15800",
+          "expect": "ffffffff"
+        },
+        {
+          "offset": "0x2ffbf",
+          "hex": "2a18997a0500",
+          "expect": "ffffffffffff"
+        },
+        {
+          "offset": "0x2ffc6",
+          "hex": "81cbfc02685888d0a80a450288f9e80f1049104914890b751a0c46e86aa900",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2ffe6",
+          "hex": "2ed00c9947261aa201006ba200",
+          "expect": "ffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2fff4",
+          "hex": "64046ba200",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2fffa",
+          "hex": "2eb66aaa00",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x30000",
+          "hex": "2eb27a025a42b0c001006ba200",
+          "expect": "ffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x3000e",
+          "hex": "2eba400a1aa201006ba200",
+          "expect": "ffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x3001a",
+          "hex": "2ebaf8016aa800",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x30022",
+          "hex": "2ea15800fec2790640006a3000",
+          "expect": "ffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x30031",
+          "hex": "64737046061b5646f254706aa800",
+          "expect": "ffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x30041",
+          "hex": "636a3800",
+          "expect": "ffffffff"
+        },
+        {
+          "offset": "0x30047",
+          "hex": "64727054707a0100",
+          "expect": "ffffffffffffffff"
+        },
+        {
+          "offset": "0x30050",
+          "hex": "5849f8a568980b71f85a68980b7101006b2200",
+          "expect": "ffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x30064",
+          "hex": "2eba7a035a42b0c01fb258700010f8ee68980f306ba000",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x3007c",
+          "hex": "2ec45a019384188868980b716a2800",
+          "expect": "ffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x3008c",
+          "hex": "640068980b71f8",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x30094",
+          "hex": "68980b717a0200",
+          "expect": "ffffffffffffff"
+        },
+        {
+          "offset": "0x3009c",
+          "hex": "620079040200195568286898175009050b720b711b5446f06a2800",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x300b8",
+          "hex": "640068980b710c5868980b710cd86898790002086ba000",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x300d0",
+          "hex": "2ec45a019384",
+          "expect": "ffffffffffff"
+        }
+      ]
+    }
+  }
+}
