@@ -104,9 +104,9 @@ Most patches are small and cluster in the low cave just above `0x2F12E`. A large
 feature should claim a span **above** them so it stacks freely:
 
 - **FT-891 DSP-FFT Scope (ZS CAT)** is a five-cave feature occupying `[0x2F860, 0x300D6)`
-  (MAIN) — entirely above the highest small-patch cave (IF-SHIFT, ends `0x2F596`). It
-  therefore **stacks** with QUICK DIAL, WAIT Defer, Band Up/Down, IF-SHIFT/WIDTH preserve
-  and the voltmeter (verified with the apply-time collision check). Its `caveA`/`caveB`
+  (MAIN) — entirely above the highest small-patch cave (Per-Mode Soft Keys, ends `0x2F740`). It
+  therefore **stacks** with QUICK DIAL, WAIT Defer, Band Up/Down, IF-SHIFT/WIDTH preserve,
+  Per-Mode Soft Keys, and the voltmeter (verified with the apply-time collision check). Its `caveA`/`caveB`
   were originally placed at `0x2F200`/`0x2F300` and overlapped the small patches; they were
   **moved up** (to `0x2FD00`/`0x2FE00`, bytes unchanged) specifically to make the scope
   stackable. The relocated MAIN image is a mechanical move of the hardware-verified logic —
@@ -127,14 +127,33 @@ target (see [`CREATING_A_PATCH.md`](CREATING_A_PATCH.md)):
 Only one DSP patch exists today (the scope's `dsp` target), so there is no DSP cave ledger;
 if a second DSP mod appears, give it a distinct load address and add a `cave_dsp.tsv`.
 
-## Current allocations (updated 2026-12-07)
+## Shared scratch RAM and FRAM
+
+Apply-time collision checks catch overlapping **flash** regions, but two stacked
+patches can still corrupt each other at runtime if they claim the same scratch
+RAM bytes or external SPI FRAM addresses. Two companion ledgers use the same
+half-open `[from_hex, to_hex)` TSV format to track non-flash state:
+
+- [`ram_main.tsv`](ram_main.tsv) — unused MAIN RAM claimed by patches (notably
+  the scratch window starting at `0xFF8F00` and the DSP-FFT Scope buffers at
+  `0xFF2EA0`–`0xFF2EE8` and `0xFF6000`–`0xFF6408`).
+- [`fram.tsv`](fram.tsv) — unused external FRAM (`MB85RS256A`, 32 KB) claimed by
+  patches for persistent settings (currently `0x5600`–`0x560E` for Per-Mode Soft
+  Keys).
+
+When authoring a patch that uses scratch RAM or FRAM, check these ledgers before
+picking addresses and add your claimed ranges alongside your cave entry.
+
+## Current allocations (updated 2026-12-10)
 
 - **MAIN:** voltmeter `[0x2F130, 0x2F15A)`; QUICK DIAL `[0x2F160, 0x2F2D8)` (several);
   WAIT Defer `[0x2F2E0, 0x2F340)`; Band Up/Down `[0x2F480, 0x2F532)`; IF-SHIFT/WIDTH
-  `[0x2F540, 0x2F596)`; **DSP-FFT Scope** `[0x2F860, 0x300D6)` (stacks — see above).
+  `[0x2F540, 0x2F596)`; Per-Mode Soft Keys `[0x2F600, 0x2F740)`; **DSP-FFT Scope**
+  `[0x2F860, 0x300D6)` (stacks — see above).
 - **PANEL:** voltmeter routine `[0x0C640, 0x0C73E)` (254 B). ~334 KB still free above it.
 - **DSP:** DSP-FFT Scope cave, record at load `0x1183F000` (grows `AH065_V0205.dat`
   124260 → 127988 B).
+- **MAIN RAM & FRAM:** see [`ram_main.tsv`](ram_main.tsv) and [`fram.tsv`](fram.tsv).
 - A custom boot logo (via `ft891customlogo`) is in-place (panel `0x09AE8`, 184 B) —
   it consumes no cave.
 
