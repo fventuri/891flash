@@ -107,7 +107,7 @@
 import { WebSerialTransport } from './src/transport.js';
 import { flashFirmware, flashDsp, FIRMWARE_SIZE } from './src/flash.js';
 import { decodeSFL } from './src/sfl.js';
-import { applyPatches } from './src/patch.js';
+import { applyPatches, validatePatchDeps } from './src/patch.js';
 
 const $ = (id) => document.getElementById(id);
 const ENTRY = {
@@ -278,8 +278,15 @@ function renderPatchList() {
     const lab = document.createElement('label');
     lab.style.display = 'block';
     const on = st.selected.includes(name);
+    const meta = [];
+    if (p.requires && p.requires.length) meta.push(`requires: ${p.requires.join(', ')}`);
+    if (p.conflicts && p.conflicts.length) meta.push(`conflicts: ${p.conflicts.join(', ')}`);
+    const metaSpan = document.createElement('span');
+    metaSpan.className = 'muted';
+    metaSpan.textContent = meta.length ? ` [${meta.join('; ')}]` : '';
     lab.innerHTML = `<input type="checkbox" ${on ? 'checked' : ''}> <span class="ok">${p.name || name}</span>`
       + `${p.version ? ' v' + p.version : ''} <span class="muted">— ${tgts}</span>`;
+    if (meta.length) lab.appendChild(metaSpan);
     lab.querySelector('input').addEventListener('change', (e) => {
       st.selected = st.order.filter((nm) => nm === name ? e.target.checked : st.selected.includes(nm));
       renderPatchInfo(); renderTargets();
@@ -292,9 +299,12 @@ function renderPatchList() {
 // per-target verification detail for the ticked patches
 function renderPatchInfo() {
   const info = $('patchInfo'); info.innerHTML = '';
+  const byTarget = new Map();
   for (const name of st.selected) {
     const p = st.patches[name];
     for (const [tname, t] of Object.entries(p.targets || {})) {
+      if (!byTarget.has(tname)) byTarget.set(tname, []);
+      byTarget.get(tname).push({ patch: p, name: p.name || name, filename: name, target: tname });
       const d = document.createElement('div');
       d.className = 'muted';
       const stackable = (t.regions || []).every((r) => r.expect != null);
@@ -302,6 +312,16 @@ function renderPatchInfo() {
         + (t.result_sha256 ? ` → result ${t.result_sha256.slice(0, 12)}…` : '')
         + (stackable ? ' (stackable)' : '');
       info.appendChild(d);
+    }
+  }
+  for (const [tname, entries] of byTarget.entries()) {
+    try {
+      validatePatchDeps(entries);
+    } catch (e) {
+      const warn = document.createElement('div');
+      warn.className = 'err';
+      warn.textContent = `  ${tname}: ${e.message}`;
+      info.appendChild(warn);
     }
   }
   $('s4').classList.toggle('done', st.selected.length > 0);
@@ -373,7 +393,7 @@ async function buildImage(t) {
   if (t !== 'dsp' && image.length !== FIRMWARE_SIZE) throw new Error(`${t} image is ${image.length} bytes, expected ${FIRMWARE_SIZE}`);
   const entries = st.selected
     .filter((nm) => st.patches[nm].targets[t])
-    .map((nm) => ({ patch: st.patches[nm], name: st.patches[nm].name || nm, target: t }));
+    .map((nm) => ({ patch: st.patches[nm], name: st.patches[nm].name || nm, filename: nm, target: t }));
   if (entries.length) {
     const { image: patched, applied } = await applyPatches(image, entries);
     for (const a of applied) log(`applied "${a.name}" → ${t}, running ${a.resultHash.slice(0, 16)}…`, 'ok');

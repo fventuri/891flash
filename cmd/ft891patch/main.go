@@ -88,10 +88,13 @@ type Target struct {
 }
 
 type PatchFile struct {
-	Name    string            `json:"name"`
-	Version string            `json:"version"`
-	Note    string            `json:"note"`
-	Targets map[string]Target `json:"targets"`
+	ID        string            `json:"id,omitempty"`
+	Name      string            `json:"name"`
+	Version   string            `json:"version"`
+	Note      string            `json:"note"`
+	Requires  []string          `json:"requires,omitempty"`
+	Conflicts []string          `json:"conflicts,omitempty"`
+	Targets   map[string]Target `json:"targets"`
 }
 
 // ---------------------------------------------------------------------------
@@ -548,35 +551,64 @@ func cmdPatch(args []string) error {
 
 	baseHash := sha256hex(image)
 
-	// Apply each patch in order, chaining onto the one running image. The first
-	// patch selects the target (by base hash, or -target); later patches reuse
-	// that target and rely on per-region `expect` (the base hash no longer
-	// matches once the image is modified). Overlapping regions across patches
-	// conflict and error.
-	var written []byteRange
-	tgt := targetOverride
+	// Pre-load all patch files so dependency/conflict checks run before mutating
+	// the image. The first patch selects the target (by base hash, or -target);
+	// later patches reuse that target and rely on per-region `expect` (the base
+	// hash no longer matches once the image is modified). Overlapping regions
+	// across patches conflict and error.
+	type loadedPatch struct {
+		path  string
+		pf    *PatchFile
+		id    string
+		label string
+	}
+	loaded := make([]loadedPatch, 0, len(patchPaths))
 	for _, pp := range patchPaths {
 		pf, err := loadPatch(pp)
 		if err != nil {
 			return err
 		}
-		cur := sha256hex(image)
-		var t *Target
-		var name string
-		if tgt == "" {
-			name, t, err = selectTarget(pf, cur, "")
-			if err != nil {
-				return err
-			}
-			tgt = name
-		} else {
-			tt, ok := pf.Targets[tgt]
-			if !ok {
-				fmt.Printf("  skipping %s: no target %q (has %s)\n", filepath.Base(pp), tgt, targetNames(pf))
-				continue
-			}
-			t, name = &tt, tgt
+		loaded = append(loaded, loadedPatch{
+			path:  pp,
+			pf:    pf,
+			id:    patchID(pf, pp),
+			label: patchLabel(pf, pp),
+		})
+	}
+
+	tgt := targetOverride
+	if tgt == "" {
+		name, _, err := selectTarget(loaded[0].pf, baseHash, "")
+		if err != nil {
+			return err
 		}
+		tgt = name
+	}
+
+	var applicable []patchDepEntry
+	for _, lp := range loaded {
+		if _, ok := lp.pf.Targets[tgt]; ok {
+			applicable = append(applicable, patchDepEntry{
+				id:        lp.id,
+				label:     lp.label,
+				requires:  lp.pf.Requires,
+				conflicts: lp.pf.Conflicts,
+			})
+		}
+	}
+	if err := validatePatchDeps(applicable); err != nil {
+		return err
+	}
+
+	var written []byteRange
+	for _, lp := range loaded {
+		cur := sha256hex(image)
+		tt, ok := lp.pf.Targets[tgt]
+		if !ok {
+			fmt.Printf("  skipping %s: no target %q (has %s)\n", filepath.Base(lp.path), tgt, targetNames(lp.pf))
+			continue
+		}
+		t, name := &tt, tgt
 		baseMatches := t.BaseSHA256 != "" && t.BaseSHA256 == cur
 		// A "dat" (DSP) target may grow (or shrink) the file; resize to result_size
 		// first so the append region at offset==base_size lands in range. The correct
@@ -587,7 +619,7 @@ func cmdPatch(args []string) error {
 			copy(resized, image)
 			image = resized
 		}
-		if err := applyRegions(image, t.Regions, &written, !baseMatches, patchLabel(pf, pp)); err != nil {
+		if err := applyRegions(image, t.Regions, &written, !baseMatches, lp.label); err != nil {
 			return err
 		}
 		res := sha256hex(image)
@@ -597,7 +629,7 @@ func cmdPatch(args []string) error {
 			return fmt.Errorf("post-patch checksum mismatch for target %q:\n  expected %s\n  got      %s\n  (the patch did not produce the expected result)",
 				name, t.ResultSHA256, res)
 		}
-		fmt.Printf("  applied %-28s target %q  -> %s\n", filepath.Base(pp), name, res[:16]+"…")
+		fmt.Printf("  applied %-28s target %q  -> %s\n", filepath.Base(lp.path), name, res[:16]+"…")
 	}
 	resultHash := sha256hex(image)
 	name := tgt
@@ -633,6 +665,81 @@ func patchLabel(pf *PatchFile, path string) string {
 		return pf.Name
 	}
 	return filepath.Base(path)
+}
+
+// normalizePatchID canonicalizes a patch ID (lowercase, underscores -> hyphens).
+func normalizePatchID(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	return strings.ReplaceAll(s, "_", "-")
+}
+
+// patchID returns a patch's canonical identifier: its explicit "id" field if
+// present, otherwise the normalized filename stem (stripping .patch.json/.json
+// and an optional leading ft891_/ft891- prefix).
+func patchID(pf *PatchFile, path string) string {
+	if pf != nil && strings.TrimSpace(pf.ID) != "" {
+		return normalizePatchID(pf.ID)
+	}
+	stem := strings.ToLower(filepath.Base(path))
+	switch {
+	case strings.HasSuffix(stem, ".patch.json"):
+		stem = strings.TrimSuffix(stem, ".patch.json")
+	case strings.HasSuffix(stem, ".json"):
+		stem = strings.TrimSuffix(stem, ".json")
+	}
+	stem = strings.TrimPrefix(stem, "ft891_")
+	stem = strings.TrimPrefix(stem, "ft891-")
+	return normalizePatchID(stem)
+}
+
+type patchDepEntry struct {
+	id        string
+	label     string
+	requires  []string
+	conflicts []string
+}
+
+// validatePatchDeps enforces declared requires/conflicts across the set of
+// patches targeting the same firmware image, independent of apply order.
+func validatePatchDeps(entries []patchDepEntry) error {
+	present := make(map[string]patchDepEntry, len(entries))
+	for _, e := range entries {
+		if e.id == "" {
+			continue
+		}
+		if prev, dup := present[e.id]; dup {
+			return fmt.Errorf("duplicate patch id %q (%s and %s)", e.id, prev.label, e.label)
+		}
+		present[e.id] = e
+	}
+	for _, e := range entries {
+		for _, req := range e.requires {
+			reqID := normalizePatchID(req)
+			if reqID == "" {
+				return fmt.Errorf("%s: empty entry in requires", e.label)
+			}
+			if reqID == e.id {
+				return fmt.Errorf("%s: patch %q cannot require itself", e.label, e.id)
+			}
+			if _, ok := present[reqID]; !ok {
+				return fmt.Errorf("%s requires patch %q (include it with -patch)", e.label, req)
+			}
+		}
+		for _, conf := range e.conflicts {
+			confID := normalizePatchID(conf)
+			if confID == "" {
+				return fmt.Errorf("%s: empty entry in conflicts", e.label)
+			}
+			if confID == e.id {
+				return fmt.Errorf("%s: patch %q cannot conflict with itself", e.label, e.id)
+			}
+			if other, ok := present[confID]; ok {
+				return fmt.Errorf("%s conflicts with %s (%q) — these patches cannot be stacked together",
+					e.label, other.label, conf)
+			}
+		}
+	}
+	return nil
 }
 
 func cmdDecode(args []string) error {

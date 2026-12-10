@@ -9,9 +9,12 @@ format, how to author one, and how to keep it stackable with other patches.
 
 ```jsonc
 {
+  "id": "something-mod",            // optional stable slug (defaults to normalized filename stem)
   "name": "FT-891 Something Mod",
   "version": "1.0",
   "note": "What it does; that it carries no Yaesu firmware.",
+  "requires": ["shared-bus"],       // optional patch IDs that must also be applied to this target
+  "conflicts": ["other-mod"],       // optional patch IDs mutually exclusive with this patch
   "targets": {
     "main": {                       // a board: "main", "panel", or "dsp"
       "base_name": "AH065_M_V0110.bin",
@@ -81,6 +84,12 @@ Build a `dat` patch exactly like a flat one — `ft891patch make` auto-detects `
   the whole image afterward. Omit it for patches meant purely for stacking.
 - **`expect`** — verified against the current bytes before writing.
 - **Collision** — when stacking, two regions that overlap are rejected.
+- **`requires` / `conflicts`** (optional) — when stacking, every ID in `requires` must
+  be present among the patches targeting that board, and any pair where either patch
+  lists the other in `conflicts` is rejected before writing. A patch's ID is its
+  explicit `id` field when set, or its normalized filename stem (stripping
+  `.patch.json`/`.json` and an optional `ft891_`/`ft891-` prefix, with `_` normalized
+  to `-`).
 
 ## Authoring a patch
 

@@ -2,7 +2,7 @@
 // verification. Port of the apply path in ft891patch.
 //
 // Patch schema (cave/ft891_voltmeter.patch.json):
-//   { name, version, note,
+//   { id?, name, version, note, requires?: string[], conflicts?: string[],
 //     targets: { main: Target, panel: Target, ... } }
 //   Target = { base_name, base_size, base_sha256, result_sha256,
 //              regions: [ { offset: "0x1c883", hex: "09...", expect?: "aa..." }, ... ] }
@@ -136,19 +136,84 @@ export async function applyPatch(image, patch, opts = {}) {
   return { name: sel.name, image: patched, baseHash, resultHash };
 }
 
+/** Canonicalize a patch identifier (lowercase, underscores -> hyphens). */
+export function normalizePatchId(raw) {
+  return String(raw || '').trim().toLowerCase().replace(/_/g, '-');
+}
+
+/**
+ * Derive a patch's canonical ID: its explicit `patch.id` if present, else the
+ * normalized filename stem (stripping .patch.json/.json and leading ft891_/ft891-).
+ */
+export function patchId(patch, filename = '') {
+  if (patch && typeof patch.id === 'string' && patch.id.trim() !== '') {
+    return normalizePatchId(patch.id);
+  }
+  const base = String(filename).split(/[\\/]/).pop().toLowerCase();
+  let stem = base;
+  if (stem.endsWith('.patch.json')) stem = stem.slice(0, -'.patch.json'.length);
+  else if (stem.endsWith('.json')) stem = stem.slice(0, -'.json'.length);
+  if (stem.startsWith('ft891_') || stem.startsWith('ft891-')) stem = stem.slice(6);
+  return normalizePatchId(stem);
+}
+
+/**
+ * Validate declared `requires` and `conflicts` across a set of patches targeting
+ * the same board, independent of apply order. Throws on the first violation.
+ * @param {Array<{patch:object, name?:string, filename?:string}>} entries
+ */
+export function validatePatchDeps(entries) {
+  const present = new Map();
+  const resolved = entries.map((e) => {
+    const id = patchId(e.patch, e.filename || e.name || '');
+    const label = e.name || (e.patch && e.patch.name) || e.filename || 'patch';
+    return { entry: e, id, label };
+  });
+  for (const r of resolved) {
+    if (!r.id) continue;
+    if (present.has(r.id)) {
+      throw new Error(`duplicate patch id "${r.id}" (${present.get(r.id).label} and ${r.label})`);
+    }
+    present.set(r.id, r);
+  }
+  for (const { entry, id, label } of resolved) {
+    const requires = (entry.patch && entry.patch.requires) || [];
+    const conflicts = (entry.patch && entry.patch.conflicts) || [];
+    for (const req of requires) {
+      const reqId = normalizePatchId(req);
+      if (!reqId) throw new Error(`${label}: empty entry in requires`);
+      if (reqId === id) throw new Error(`${label}: patch "${id}" cannot require itself`);
+      if (!present.has(reqId)) {
+        throw new Error(`${label} requires patch "${req}" (select it together with this patch)`);
+      }
+    }
+    for (const conf of conflicts) {
+      const confId = normalizePatchId(conf);
+      if (!confId) throw new Error(`${label}: empty entry in conflicts`);
+      if (confId === id) throw new Error(`${label}: patch "${id}" cannot conflict with itself`);
+      if (present.has(confId)) {
+        const other = present.get(confId);
+        throw new Error(`${label} conflicts with ${other.label} ("${conf}") — these patches cannot be stacked together`);
+      }
+    }
+  }
+}
+
 /**
  * Apply several patches, in order, to ONE target — chaining onto a single
  * running image so independent mods (e.g. voltmeter + custom logo) can stack.
  *
- * Verification rule per patch: if its base_sha256 matches the current running
- * image it's verified normally; otherwise (the image was already modified by an
- * earlier patch) every region must carry `expect` bytes, which are checked. A
- * region overlapping one an earlier patch wrote is a conflict and throws. When
- * exactly one patch applies and it declares result_sha256, the whole-image
- * result is verified too (identical to applyPatch's guarantee for a lone patch).
+ * Verification rule per patch: declared requires/conflicts are checked across
+ * the patches targeting this board before mutating the image; if a patch's
+ * base_sha256 matches the current running image it's verified normally;
+ * otherwise (the image was already modified by an earlier patch) every region
+ * must carry `expect` bytes, which are checked. A region overlapping one an
+ * earlier patch wrote is a conflict and throws. When exactly one patch applies
+ * and it declares result_sha256, the whole-image result is verified too
+ * (identical to applyPatch's guarantee for a lone patch).
  *
  * @param {Uint8Array} image  decoded baseline (not mutated)
- * @param {Array<{patch:object, name?:string, target:string}>} entries  applied in order
+ * @param {Array<{patch:object, name?:string, filename?:string, target:string}>} entries  applied in order
  * @returns {Promise<{image:Uint8Array, applied:Array<{name:string,resultHash:string}>}>}
  */
 export async function applyPatches(image, entries) {
@@ -157,6 +222,7 @@ export async function applyPatches(image, entries) {
   const applied = [];
   // keep only patches that actually touch this target, in the given order
   const relevant = entries.filter((e) => ((e.patch.targets || {})[e.target]));
+  validatePatchDeps(relevant);
   for (const { patch, name, target } of relevant) {
     const t = patch.targets[target];
     const label = name || patch.name || 'patch';
