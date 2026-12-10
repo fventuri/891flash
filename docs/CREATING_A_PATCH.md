@@ -145,7 +145,7 @@ patches fail loudly before anything is flashed.
 - [ ] The patch carries **no Yaesu firmware** — only your bytes, offsets, and hashes.
 - [ ] `base_sha256` matches the official image; `base_size` is `393216`.
 - [ ] Every region has `expect` (for stackability).
-- [ ] Any cave use is recorded in the ledger and doesn't overlap an existing entry.
+- [ ] Any cave, scratch RAM, or FRAM use is recorded in the ledgers (`cave_main.tsv`, `cave_panel.tsv`, `ram_main.tsv`, `fram.tsv`) and doesn't overlap an existing entry.
 - [ ] Source for any new code is included under `patch-src/<name>/` with a way to
       rebuild and verify it matches the JSON (see the voltmeter's `verify.sh`).
 - [ ] Applying it to your own firmware produces a radio that works as intended.
