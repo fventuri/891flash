@@ -1,0 +1,9 @@
+# Opt-in toolchain for the assembly-only patch verifiers.
+[tools."http:h8300-elf"]
+version = "2.47"
+url = "https://ftp.gnu.org/gnu/binutils/binutils-{{ version }}.tar.bz2"
+checksum = "sha256:3068128c75cda9f898ccb4211d360246e8e195ffcc9dfb655b23ae23a54800e8"
+os = ["macos", "linux"]
+strip_components = 0
+bin_path = "bin"
+postinstall = 'bash "$MISE_CONFIG_ROOT/mise/install-h8-binutils.sh"'

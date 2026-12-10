@@ -1,0 +1,3 @@
+[tools]
+# Match the Go 1.21 release line used by release CI.
+go = "1.21.13"

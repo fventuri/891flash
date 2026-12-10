@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+#MISE description="Run the Go vet and test checks used by release CI"
+set -euo pipefail
+
+go vet ./...
+go test ./...

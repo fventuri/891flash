@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#MISE description="Rebuild an assembly-only patch and compare its published bytes"
+#USAGE arg "<patch>" help="Patch source directory to verify" {
+#USAGE   choices "bandupdown" "ifshift" "modekeys" "quickdial" "waitdefer"
+#USAGE }
+set -euo pipefail
+
+exec mise -E h8 exec -- bash "patch-src/${usage_patch:?Select a patch with mise run patch:verify}/verify.sh"
