@@ -341,17 +341,38 @@ func step6BaudSwitch(port serial.Port, portName, target string) (serial.Port, er
 	return newPort, nil
 }
 
+// REJ09B0413-0200, Table 29.14: up to 9 s for 384 KiB at 25 C.
+// The ACK comes after erase. Allow additional time for the serial relay.
+const eraseTimeout = 15 * time.Second
+
+func uncertainErase(err error) error {
+	return fmt.Errorf("erase completion unknown (%w). Keep power on; do not retry while erase may be active. Once idle, follow Yaesu's recovery procedure for this board", err)
+}
+
 func step7Erase(port serial.Port) error {
-	fmt.Print("  Erasing flash (up to 5 s) ... ")
+	fmt.Printf("  Erasing flash (waiting up to %s for ACK; keep power on) ... ", eraseTimeout)
 	if err := send(port, 0x40); err != nil {
-		return err
+		return uncertainErase(err)
 	}
 	time.Sleep(2 * time.Millisecond)
-	if err := expectAck(port, "Erase trigger", 5000*time.Millisecond); err != nil {
-		return err
+	resp, err := recv(port, 1, eraseTimeout)
+	if err != nil {
+		return uncertainErase(err)
 	}
-	fmt.Println("OK")
-	return nil
+	if resp == nil {
+		return uncertainErase(errors.New("ACK timeout"))
+	}
+	switch resp[0] {
+	case 0x06:
+		fmt.Println("OK")
+		return nil
+	case 0x15, 0x80:
+		return fmt.Errorf("erase command rejected (0x%02X)", resp[0])
+	case 0xc0:
+		return fmt.Errorf("radio reported an erase error (0xC0); once idle, follow Yaesu's recovery procedure for this board")
+	default:
+		return uncertainErase(fmt.Errorf("unexpected reply 0x%02X", resp[0]))
+	}
 }
 
 func stepPollStatus(port serial.Port, label string) error {
@@ -670,57 +691,13 @@ func writeFirmware(portName, firmwarePath, target string, dryRun bool) error {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if port != nil {
-			port.Close()
-		}
-	}()
-
-	fmt.Println("Step 1: Model identification")
-	if err := step1ModelID(port); err != nil {
-		return err
+	port, err = handshakeAndErase(port, target, dryRun, func(p serial.Port) (serial.Port, error) {
+		return step6BaudSwitch(p, portName, target)
+	})
+	if port != nil {
+		defer port.Close()
 	}
-
-	fmt.Println("Step 2: Readiness query")
-	if err := step2Readiness(port); err != nil {
-		return err
-	}
-
-	if dryRun {
-		fmt.Println()
-		fmt.Println(strings.Repeat("=", 50))
-		fmt.Println("DRY RUN OK — radio reached programming mode and answered the")
-		fmt.Println("read-only handshake (steps 0-2). No erase or write was sent.")
-		fmt.Println("The flasher and serial timing work against this radio.")
-		fmt.Println()
-		fmt.Println("Power-cycle back to normal use, or re-run without")
-		fmt.Println("--dry-run to perform the real write.")
-		return nil
-	}
-
-	fmt.Println("Step 3: Echo model code")
-	if err := sendPacketExpectAck(port, packetEchoModel, "Echo model"); err != nil {
-		return err
-	}
-
-	fmt.Println("Step 4: Segment select")
-	if err := sendPacketExpectAck(port, packetSegmentSel, "Segment select"); err != nil {
-		return err
-	}
-
-	fmt.Println("Step 5: Memory/baud config")
-	if err := sendPacketExpectAck(port, packetConfig[target], "Config"); err != nil {
-		return err
-	}
-
-	fmt.Printf("Step 6: Switch to %d baud\n", programBaud[target])
-	port, err = step6BaudSwitch(port, portName, target)
-	if err != nil {
-		return err
-	}
-
-	fmt.Println("Step 7: Trigger flash erase")
-	if err := step7Erase(port); err != nil {
+	if err != nil || dryRun {
 		return err
 	}
 
@@ -776,6 +753,56 @@ func writeFirmware(portName, firmwarePath, target string, dryRun bool) error {
 	}
 	fmt.Println("  Then disconnect the USB cable and power-cycle normally.")
 	return nil
+}
+
+// Return the active port for the caller to close, including after the baud
+// switch. Never continue to the programming commands without an erase ACK.
+func handshakeAndErase(port serial.Port, target string, dryRun bool, switchBaud func(serial.Port) (serial.Port, error)) (serial.Port, error) {
+	fmt.Println("Step 1: Model identification")
+	if err := step1ModelID(port); err != nil {
+		return port, err
+	}
+
+	fmt.Println("Step 2: Readiness query")
+	if err := step2Readiness(port); err != nil {
+		return port, err
+	}
+
+	if dryRun {
+		fmt.Println()
+		fmt.Println(strings.Repeat("=", 50))
+		fmt.Println("DRY RUN OK — radio reached programming mode and answered the")
+		fmt.Println("read-only handshake (steps 0-2). No erase or write was sent.")
+		fmt.Println("The flasher and serial timing work against this radio.")
+		fmt.Println()
+		fmt.Println("Power-cycle back to normal use, or re-run without")
+		fmt.Println("--dry-run to perform the real write.")
+		return port, nil
+	}
+
+	fmt.Println("Step 3: Echo model code")
+	if err := sendPacketExpectAck(port, packetEchoModel, "Echo model"); err != nil {
+		return port, err
+	}
+
+	fmt.Println("Step 4: Segment select")
+	if err := sendPacketExpectAck(port, packetSegmentSel, "Segment select"); err != nil {
+		return port, err
+	}
+
+	fmt.Println("Step 5: Memory/baud config")
+	if err := sendPacketExpectAck(port, packetConfig[target], "Config"); err != nil {
+		return port, err
+	}
+
+	fmt.Printf("Step 6: Switch to %d baud\n", programBaud[target])
+	port, err := switchBaud(port)
+	if err != nil {
+		return port, err
+	}
+
+	fmt.Println("Step 7: Trigger flash erase")
+	return port, step7Erase(port)
 }
 
 // ---------------------------------------------------------------------------

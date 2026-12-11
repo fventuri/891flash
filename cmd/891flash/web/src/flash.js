@@ -111,10 +111,25 @@ async function step6BaudSwitch(t, target, ui) {
   ui.log(`  now at ${baud} baud`, 'ok');
 }
 
+// REJ09B0413-0200, Table 29.14: 9 s maximum for 384 KiB at 25 C, plus relay margin.
+const ERASE_TIMEOUT_MS = 15000;
+
 async function step7Erase(t, ui) {
-  ui.log('Step 7: erase flash (up to 5 s) ...', 'dim');
-  await t.send([0x40]); await sleep(2);
-  await expectAck(t, 'erase trigger', 5000);
+  ui.log('Step 7: erase flash (waiting up to 15 s for ACK; keep power on) ...', 'dim');
+  const uncertain = (reason, cause) => new Error('Erase completion unknown (' + reason + '). ' +
+    "Keep power on; do not retry while erase may be active. Once idle, follow Yaesu's recovery procedure for this board.", { cause });
+  let r;
+  try {
+    await t.send([0x40]); await sleep(2);
+    r = await t.readExactly(1, ERASE_TIMEOUT_MS);
+  } catch (err) {
+    throw uncertain('serial I/O failure', err);
+  }
+  if (!r) throw uncertain('ACK timeout');
+  if (r[0] === 0xc0)
+    throw new Error("Radio reported an erase error (0xC0); once idle, follow Yaesu's recovery procedure for this board.");
+  if (r[0] === 0x15 || r[0] === 0x80) throw new Error('Erase command rejected (0x' + hex(r[0]) + ')');
+  if (r[0] !== 0x06) throw uncertain('unexpected reply 0x' + hex(r[0]));
   ui.log('  erase OK', 'ok');
 }
 
