@@ -66,6 +66,14 @@ Run each tool with `-h` for full options.
 | PANEL | PGM switch RIGHT; hold **[PWR/LOCK]+[BAND]+[FAST]** at power-on (TX/BUSY LED orange). |
 | DSP   | PGM switch RIGHT; hold **[PWR/LOCK]+[F]+[C]** at power-on (display reads "DSP WRITE MODE"). |
 
+### If MAIN or PANEL erase does not acknowledge
+
+Both writers wait up to 15 seconds for erase to finish. A timeout or lost
+connection does **not** mean erasure stopped. Keep power on and do not
+retry while erase may be active. Neither writer retries or sends firmware
+without the ACK. Once the radio is idle, follow Yaesu's update recovery
+procedure for the affected board.
+
 ---
 
 ## Verifying your download
