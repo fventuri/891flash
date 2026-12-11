@@ -9,7 +9,7 @@ image only; the panel firmware is untouched.
 The value order is chosen so value 2 = 10 kHz = the stock factory-default byte, so
 the power-on/reset default becomes **10 kHz** with no defaults-table edit.
 
-Everything here is the mod author's own code. It compiles to the five small
+Everything here is the mod author's own code. It compiles to the seven small
 code-cave routines distributed in `../../patches/ft891_quickdial_fine.patch.json`
 (the menu label strings are generic ASCII). No Yaesu firmware is needed to build
 or verify — only to *apply* the patch (you supply your own official image).
@@ -28,10 +28,12 @@ or verify — only to *apply* the patch (you supply your own official image).
 | `qd_dec6.s` | Value decrement (18 B @ `0x2F180`): 3-bit field, clamp 0. |
 | `qd_cat_wr.s` | CAT `EX1401` write (44 B @ `0x2F2A0`): accepts 0–5, 3-bit store. |
 | `qd_cat_rd.s` | CAT `EX1401` read (8 B @ `0x2F2D0`): 3-bit mask → shared digit formatter. |
+| `qd_reset.s` | Reset all three bits for 14-01 only, retaining the other five bits. |
+| `qd_label.s` | Map invalid indices 6 and 7 to the step selector's 1 kHz fallback. |
 | `cave.x` | Linker script placing a blob at a fixed cave base (pass `--defsym CAVE_BASE=…`). |
-| `verify.sh` | Builds the five blobs (and regenerates the label table) and checks them byte-for-byte against the patch JSON. |
+| `verify.sh` | Builds the seven blobs (and regenerates the label table) and checks them byte-for-byte against the patch JSON. |
 
-The sixth cave region, `qd_labels` (90 B @ `0x2F240`), is six 15-byte
+The data region, `qd_labels` (90 B @ `0x2F240`), is six 15-byte
 space-padded ASCII strings (`1kHz`…`500kHz`); `verify.sh` regenerates and checks
 it from those strings.
 
@@ -66,6 +68,8 @@ h8300-linux-gnu-objcopy -O binary qd_step6.elf qd_step6.bin
 # qd_step6.s   @0x2f1a0: built 140 B  matches patch: True
 # qd_cat_wr.s  @0x2f2a0: built  44 B  matches patch: True
 # qd_cat_rd.s  @0x2f2d0: built   8 B  matches patch: True
+# qd_reset.s   @0x2f178: built   8 B  matches patch: True
+# qd_label.s   @0x2f22c: built  12 B  matches patch: True
 # qd_labels    @0x2f240: gen    90 B  matches patch: True
 # OK: the patch's cave regions are byte-for-byte the source in this folder.
 ```
@@ -74,15 +78,18 @@ h8300-linux-gnu-objcopy -O binary qd_step6.elf qd_step6.bin
 
 The patch also flips a few stock bytes to redirect execution into the caves above
 and to widen the menu's 2-bit value field to 3 bits. These are the mod author's
-own redirect bytes (with `expect` = the original bytes they replace, so the patch
-refuses to apply to the wrong firmware):
+own redirect bytes. **Apply this patch first when stacking**: the new reset
+hook relies on the whole-image base hash rather than including original bytes.
+The shared reset path also serves another setting, so only the 14-01 branch
+is redirected.
 
 | Offset | Stock → Patched | Meaning |
 |--------|-----------------|---------|
 | `0x1075E` | `58 00 FC AE` → `5A 02 F1 60` | Menu 14-01 inc stub → `jmp qd_inc6` |
 | `0x112E8` | `58 00 FA 66` → `5A 02 F1 80` | Menu 14-01 dec stub → `jmp qd_dec6` |
 | `0x13576` | `00 01 58 FD` → `00 02 F2 40` | Menu 14-01 label-table pointer → `qd_labels` |
-| `0x1357A` | `58 00 FC 5C` → `58 00 00 50` | Label-render branch → an `and #7` index-mask snippet (`0x135CE`) so the display stops masking the index to 2 bits (otherwise values 4/5 alias to 1kHz/5kHz) |
+| `0x1357A` | → `qd_label` | Validate the label index before formatting. |
+| `0x127A0` | → `qd_reset` | Reset to index 2 (10 kHz), even from 100 or 500 kHz. |
 | `0x27734` | `6A 38 00 FF` → `5A 02 F1 A0` | QUICK DIAL step selector entry → `jmp qd_step6` |
 | `0x16C84` | `58 00 F8 FE` → `5A 02 F2 A0` | Menu 14-01 CAT-write stub → `jmp qd_cat_wr` |
 | `0x178BC` | `58 00 FA A8` → `5A 02 F2 D0` | Menu 14-01 CAT-read stub → `jmp qd_cat_rd` |
