@@ -58,6 +58,15 @@ No browser required. `ft891flash` writes a raw 384 KB `.bin`, so decode the Yaes
 `ft891flash --dsp PORT firmware.dat` flashes the DSP (raw `.dat`, no decode).
 Run each tool with `-h` for full options.
 
+Both flashers check the reset vector for MAIN 01-10 or PANEL 01-01 before
+opening the port. Unknown vectors are rejected. This checks the selected
+image, not which board you actually put in programming mode. After writing,
+the radio's User MAT byte sum must match the image. DSP uses a separate
+boot-table length, checksum and entry-point check.
+
+Browser dry runs also decode and apply selected patches in memory. A CLI
+dry run checks the image if supplied; omit it for a handshake alone.
+
 ### Power-on / programming modes
 
 | Board | How to enter programming mode |

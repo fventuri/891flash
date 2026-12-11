@@ -20,98 +20,69 @@ const DECODE_TABLE = [
   0x28, 0x23, 0x26,
 ];
 
-/** Split a byte array on CRLF, returning subarray views (no copies). */
-function splitCRLF(bytes) {
-  const out = [];
+// Keep encrypted bytes intact: decoding the entire file as text can change
+// values above 0x7f. Only the unencrypted comment header is ASCII.
+function* lines(bytes) {
   let start = 0;
-  for (let i = 0; i + 1 < bytes.length; i++) {
-    if (bytes[i] === 0x0d && bytes[i + 1] === 0x0a) {
-      out.push(bytes.subarray(start, i));
-      start = i + 2;
-      i++;
-    }
+  while (start < bytes.length) {
+    let end = bytes.indexOf(10, start);
+    if (end < 0) end = bytes.length;
+    yield bytes.subarray(start, bytes[end - 1] === 13 ? end - 1 : end);
+    start = end + 1;
   }
-  out.push(bytes.subarray(start));
-  return out;
 }
 
-/**
- * Parse one decoded Motorola S-record string.
- * @returns {null | 'END' | {addr:number, data:Uint8Array}}
- */
 function parseSrec(rec) {
-  if (rec.length < 4 || rec[0] !== 'S') return null;
-  const rtype = rec[1];
-  const count = parseInt(rec.slice(2, 4), 16);
-  if (rtype === '0') return null;          // header, skip
-  if (rtype === '7' || rtype === '8' || rtype === '9') return 'END';
-
-  let addr, dataLen, dataStart;
-  if (rtype === '1') { addr = parseInt(rec.slice(4, 8), 16);  dataLen = count - 3; dataStart = 8; }
-  else if (rtype === '2') { addr = parseInt(rec.slice(4, 10), 16); dataLen = count - 4; dataStart = 10; }
-  else if (rtype === '3') { addr = parseInt(rec.slice(4, 12), 16); dataLen = count - 5; dataStart = 12; }
-  else return null;
-
-  if (dataLen < 0 || dataStart + dataLen * 2 > rec.length) return null;
-  const data = new Uint8Array(dataLen);
-  for (let i = 0; i < dataLen; i++) data[i] = parseInt(rec.slice(dataStart + i * 2, dataStart + i * 2 + 2), 16);
+  if (!/^S[0123789](?:[0-9a-fA-F]{2})+$/.test(rec)) throw new Error('invalid S-record');
+  const type = rec[1];
+  const width = { 0: 2, 1: 2, 2: 3, 3: 4, 7: 4, 8: 3, 9: 2 }[type];
+  const raw = new Uint8Array((rec.length - 2) / 2);
+  for (let i = 0; i < raw.length; i++) raw[i] = parseInt(rec.slice(2 + i * 2, 4 + i * 2), 16);
+  if (raw.length !== raw[0] + 1 || raw.length < width + 2) throw new Error('invalid S-record count');
+  if ((raw.reduce((sum, b) => sum + b, 0) & 0xff) !== 0xff) throw new Error('bad S-record checksum');
+  if (type === '0') return null;
+  const data = raw.subarray(1 + width, -1);
+  if (type >= '7') {
+    if (data.length) throw new Error('invalid S-record terminator');
+    return 'END';
+  }
+  const addr = raw.subarray(1, 1 + width).reduce((a, b) => a * 256 + b, 0);
+  if (addr >= IMAGE_SIZE || addr + data.length > IMAGE_SIZE) throw new Error('S-record outside image');
   return { addr, data };
 }
 
-/**
- * Decode an .SFL file.
- * @param {Uint8Array} fileBytes raw .SFL contents
- * @returns {{image:Uint8Array, records:number, bytesWritten:number, checksum:number, expected:(number|null)}}
- *   image: the 0x60000 firmware; checksum: sum of all image bytes;
- *   expected: the [CHECK SUM] value from the header (or null if absent).
- */
 export function decodeSFL(fileBytes) {
-  const lines = splitCRLF(fileBytes);
-  const latin1 = new TextDecoder('latin1');
-
-  // Expected checksum from the header comment block.
-  let expected = null;
-  for (const ln of lines) {
-    const m = latin1.decode(ln).match(/CHECK SUM\]\s+([0-9A-Fa-f]+)\(/);
-    if (m) { expected = parseInt(m[1], 16) >>> 0; break; }
-  }
-
-  let counter = 0;
-  let vsSeen = false;
   const image = new Uint8Array(IMAGE_SIZE).fill(0xff);
-  let records = 0;
-  let bytesWritten = 0;
-
-  for (const ln of lines) {
-    if (ln.length === 0 || ln[0] === 0x3b /* ; */) continue;
-
-    let prefix, encoded;
-    if (ln.length >= 2 && ln[0] === 0x56 && ln[1] === 0x53 /* "VS" */) {
-      vsSeen = true; prefix = 'S0'; encoded = ln.subarray(2);
-    } else if (vsSeen) {
-      prefix = ''; encoded = ln;
-    } else {
+  const ascii = new TextDecoder('ascii');
+  let counter = 0, records = 0, bytesWritten = 0;
+  let vsSeen = false, ended = false, expected = null;
+  for (const line of lines(fileBytes)) {
+    if (!vsSeen && !(line[0] === 0x56 && line[1] === 0x53)) {
+      const header = ascii.decode(line);
+      if (header.includes('[CHECK SUM]')) {
+        const match = header.match(/\[CHECK SUM\]\s*([0-9a-fA-F]{8})\(/);
+        if (!match || expected !== null) throw new Error('invalid SFL [CHECK SUM] header');
+        expected = parseInt(match[1], 16);
+      }
       continue;
     }
-
-    let tail = '';
-    for (let i = 0; i < encoded.length; i++) {
-      tail += String.fromCharCode((encoded[i] - DECODE_TABLE[counter]) & 0xff);
+    if (!line.length || line[0] === 0x3b) continue;
+    if (ended) throw new Error('unexpected data after SFL end record');
+    let rec = vsSeen ? '' : 'S0';
+    for (const byte of vsSeen ? line : line.subarray(2)) {
+      rec += String.fromCharCode((byte - DECODE_TABLE[counter]) & 0xff);
       counter = (counter + 1) % DECODE_TABLE.length;
     }
-
-    const r = parseSrec(prefix + tail);
-    if (r === null) continue;
-    if (r === 'END') break;
-
-    for (let i = 0; i < r.data.length; i++) {
-      const pos = r.addr + i;
-      if (pos >= 0 && pos < image.length) { image[pos] = r.data[i]; bytesWritten++; }
-    }
+    vsSeen = true;
+    const r = parseSrec(rec);
+    if (!r) continue;
+    if (r === 'END') { ended = true; continue; }
+    image.set(r.data, r.addr);
+    bytesWritten += r.data.length;
     records++;
   }
-
-  let sum = 0;
-  for (let i = 0; i < image.length; i++) sum += image[i];
-  return { image, records, bytesWritten, checksum: sum >>> 0, expected };
+  if (!vsSeen || !bytesWritten || !ended) throw new Error('incomplete SFL: need VS, data and end record');
+  const checksum = image.reduce((sum, b) => sum + b, 0) >>> 0;
+  if (expected !== checksum) throw new Error('missing or mismatched SFL [CHECK SUM]');
+  return { image, records, bytesWritten, checksum, expected };
 }

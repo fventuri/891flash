@@ -8,12 +8,8 @@
 //              regions: [ { offset: "0x1c883", hex: "09...", expect?: "aa..." }, ... ] }
 // A region carries only the mod author's replacement bytes — no Yaesu code.
 //
-// Stacking: an optional per-region `expect` field holds the ORIGINAL bytes the
-// region overwrites. It lets several independent patches be chained onto one
-// image (see applyPatches): each region confirms it's landing on the bytes it
-// expects — without pinning the whole-image base hash, which changes once an
-// earlier patch has run. Regions from different patches that overlap are a
-// conflict and throw. base_sha256/result_sha256 stay as the single-patch check.
+// Every patch pins the original image hash. Later patches also check each
+// region against the running image. No two regions can write the same byte.
 
 /** SHA-256 of a byte array as lowercase hex (Web Crypto; needs a secure context). */
 export async function sha256hex(bytes) {
@@ -23,6 +19,8 @@ export async function sha256hex(bytes) {
 
 /** Parse a hex string ("09f14a") into a Uint8Array. */
 export function hexToBytes(hex) {
+  if (typeof hex !== 'string' || !/^(?:[a-fA-F0-9]{2})+$/.test(hex.trim()))
+    throw new Error('expected complete hexadecimal bytes');
   const s = hex.trim();
   const out = new Uint8Array(s.length / 2);
   for (let i = 0; i < out.length; i++) out[i] = parseInt(s.slice(i * 2, i * 2 + 2), 16);
@@ -38,7 +36,7 @@ export function selectTarget(patch, baseHash, override) {
   if (override) {
     const t = targets[override];
     if (!t) throw new Error(`no target "${override}" in patch (have ${Object.keys(targets).join(', ')})`);
-    if (t.base_sha256 && t.base_sha256 !== baseHash)
+    if (t.base_sha256 !== baseHash)
       throw new Error(`input does not match target "${override}"\n  expected base ${t.base_sha256}\n  got          ${baseHash}`);
     return { name: override, target: t };
   }
@@ -66,7 +64,9 @@ export function applyRegions(image, regions, opts = {}) {
   const pre = opts.label ? `${opts.label}: ` : '';
   const mine = [];
   for (const r of regions) {
-    const off = parseInt(String(r.offset).replace(/^0x/i, ''), 16); // offsets are hex
+    if (typeof r.offset !== 'string' || !/^(?:0x)?[0-9a-f]+$/i.test(r.offset))
+      throw new Error(pre + 'invalid region offset');
+    const off = parseInt(r.offset, 16);
     const data = hexToBytes(r.hex);
     const end = off + data.length;
     if (!(off >= 0) || end > image.length)
@@ -98,6 +98,22 @@ export function applyRegions(image, regions, opts = {}) {
   return mine;
 }
 
+function prepareImage(image, target, baseSize, stacked) {
+  if (target.base_size !== baseSize) throw new Error('patch base size mismatch');
+  if (target.format && target.format !== 'dat') throw new Error('unknown patch format');
+  if (target.format !== 'dat') return image;
+  if (stacked) throw new Error('cannot stack DSP patches');
+  const size = target.result_size === 0 ? baseSize : (target.result_size ?? baseSize);
+  if (size === baseSize) return image;
+  // Never allocate an untrusted result_size without matching region data.
+  const supplied = target.regions.reduce((n, r) => n + hexToBytes(r.hex).length, 0);
+  if (!Number.isSafeInteger(size) || size < baseSize || size - baseSize > supplied)
+    throw new Error('invalid DSP result size');
+  const resized = new Uint8Array(size);
+  resized.set(image);
+  return resized;
+}
+
 /**
  * Apply a patch to a copy of `image`, auto-selecting the target by base hash
  * (unless `target` is given) and verifying base_sha256 / result_sha256.
@@ -115,17 +131,8 @@ export async function applyPatch(image, patch, opts = {}) {
       `  patch targets: ${Object.keys(patch.targets || {}).join(', ')}\n` +
       `  (wrong firmware version, or already patched?)`);
 
-  let patched = image.slice(); // copy; leave the original intact
-  const t = sel.target;
-  // A "dat" (DSP) target may grow/shrink the file; resize to result_size first so an
-  // append region at offset==base_size lands in range. Its length/checksum header bytes
-  // ride along as ordinary regions, so there is no DSP-checksum math here.
-  if (t.format === 'dat' && t.result_size && t.result_size !== patched.length) {
-    const resized = new Uint8Array(t.result_size);
-    resized.set(patched.subarray(0, Math.min(patched.length, t.result_size)));
-    patched = resized;
-  }
-  applyRegions(patched, t.regions || [], { label: patch.name });
+  const patched = prepareImage(image.slice(), sel.target, image.length, false);
+  applyRegions(patched, sel.target.regions || [], { label: patch.name });
 
   const resultHash = await sha256hex(patched);
   if (sel.target.result_sha256 && sel.target.result_sha256 !== resultHash)
@@ -140,9 +147,8 @@ export async function applyPatch(image, patch, opts = {}) {
  * Apply several patches, in order, to ONE target — chaining onto a single
  * running image so independent mods (e.g. voltmeter + custom logo) can stack.
  *
- * Verification rule per patch: if its base_sha256 matches the current running
- * image it's verified normally; otherwise (the image was already modified by an
- * earlier patch) every region must carry `expect` bytes, which are checked. A
+ * Every patch must match the original size and hash. After the first
+ * patch, require expect bytes against the running image as well. A
  * region overlapping one an earlier patch wrote is a conflict and throws. When
  * exactly one patch applies and it declares result_sha256, the whole-image
  * result is verified too (identical to applyPatch's guarantee for a lone patch).
@@ -152,6 +158,7 @@ export async function applyPatch(image, patch, opts = {}) {
  * @returns {Promise<{image:Uint8Array, applied:Array<{name:string,resultHash:string}>}>}
  */
 export async function applyPatches(image, entries) {
+  const baseHash = await sha256hex(image);
   let running = image.slice();
   const written = [];
   const applied = [];
@@ -160,17 +167,10 @@ export async function applyPatches(image, entries) {
   for (const { patch, name, target } of relevant) {
     const t = patch.targets[target];
     const label = name || patch.name || 'patch';
-    const curHash = await sha256hex(running);
-    const baseMatches = t.base_sha256 && t.base_sha256 === curHash;
-    // A "dat" (DSP) target may grow/shrink the file; resize to result_size BEFORE applying
-    // so the append region at offset==base_size is in range. (Compute the base hash first,
-    // above, while the image is still the original size.)
-    if (t.format === 'dat' && t.result_size && t.result_size !== running.length) {
-      const resized = new Uint8Array(t.result_size);
-      resized.set(running.subarray(0, Math.min(running.length, t.result_size)));
-      running = resized;
-    }
-    applyRegions(running, t.regions || [], { written, requireExpect: !baseMatches, label });
+    selectTarget(patch, baseHash, target);
+    const stacked = applied.length > 0;
+    running = prepareImage(running, t, image.length, stacked);
+    applyRegions(running, t.regions || [], { written, requireExpect: stacked, label });
     const resultHash = await sha256hex(running);
     if (relevant.length === 1 && t.result_sha256 && t.result_sha256 !== resultHash)
       throw new Error(

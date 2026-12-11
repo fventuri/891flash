@@ -38,6 +38,45 @@ function checksum(body) {
   return (-sum) & 0xff;
 }
 
+function byteSum(data) {
+  return data.reduce((sum, b) => sum + b, 0) >>> 0;
+}
+
+function checkReply(r, marker, label) {
+  if (r[0] !== marker || r[1] !== r.length - 3 || checksum(r) !== 0)
+    throw new Error(label + ': invalid reply header or checksum: ' + hexSpace(r));
+}
+
+function validateImage(data, target) {
+  if (data.length !== FIRMWARE_SIZE) throw new Error('invalid firmware size: ' + data.length);
+  const vector = new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0);
+  const expected = { main: 0x7c8, panel: 0x10f6 }[target];
+  if (vector !== expected)
+    throw new Error(`unsupported ${target} reset vector 0x${vector.toString(16)}`);
+}
+
+function validateDSP(data) {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const word = (off) => view.getUint32(off, true);
+  if (data.length <= 12 || word(0) !== data.length) throw new Error('invalid DSP .dat length');
+  if (word(4) !== byteSum(data.subarray(8))) throw new Error('DSP .dat checksum mismatch');
+  const entry = word(8);
+  let loaded = false;
+  for (let off = 12; off + 4 <= data.length;) {
+    const size = word(off);
+    if (size === 0) {
+      if (off + 4 !== data.length || !entry || entry === 0xffffffff || !loaded)
+        throw new Error('invalid DSP entry point or terminator');
+      return;
+    }
+    if (off + 8 + size > data.length) throw new Error('truncated DSP section');
+    const addr = word(off + 4);
+    if (entry >= addr && entry < addr + size) loaded = true;
+    off += 8 + size;
+  }
+  throw new Error('missing DSP terminator');
+}
+
 function makeUI(ui = {}) {
   return {
     log: ui.log || (() => {}),
@@ -78,8 +117,9 @@ async function step1ModelId(t, ui) {
   await sleep(10); await t.send([0x20]); await sleep(2);
   const r = await t.readExactly(18, 500);
   if (!r) throw new Error('model ID query: timeout');
-  if (r[0] !== 0x30) throw new Error('unexpected inquiry response (no 0x30): ' + hexSpace(r));
+  checkReply(r, 0x30, 'model ID');
   const n = r[3];
+  if (n > r.length - 5) throw new Error('invalid model ID length');
   const code = r.slice(4, 4 + n);
   for (let i = 0; i < 4; i++)
     if (code[i] !== MODEL_ID[i])
@@ -91,6 +131,7 @@ async function step2Readiness(t, ui) {
   await sleep(10); await t.send([0x27]); await sleep(2);
   const r = await t.readExactly(5, 500);
   if (!r) throw new Error('readiness query: timeout');
+  checkReply(r, 0x37, 'readiness');
   if (r[2] !== 0x00 || r[3] !== 0x80) throw new Error('readiness check failed: ' + hexSpace(r));
   ui.log('  ready', 'ok');
 }
@@ -122,6 +163,7 @@ async function pollStatus(t, label, ui) {
   await sleep(10); await t.send([0x4f]); await sleep(2);
   const r = await t.readExactly(5, 500);
   if (!r) throw new Error(`status poll ${label}: timeout`);
+  checkReply(r, 0x5f, 'status poll ' + label);
   if (r[3] !== 0x00) throw new Error(`status poll ${label}: error code 0x${hex(r[3])}`);
   ui.log(`  status ${label} OK (${hexSpace(r)})`, 'ok');
 }
@@ -166,17 +208,18 @@ async function transfer(t, firmware, ui) {
   // End-of-transfer marker: address 0xFFFFFFFF, no data.
   const end = [XFER_CMD, 0xff, 0xff, 0xff, 0xff];
   await t.send([...end, checksum(end)]);
-  const r = await t.readExactly(1, 10000);
-  if (!r || r[0] !== XFER_ACK)
-    ui.log(`  warning: end-of-transfer ack was ${r ? '0x' + hex(r[0]) : 'timeout'} (completion poll will confirm)`, 'dim');
+  await expectAck(t, 'end-of-transfer', 10000);
 }
 
-async function completion(t, ui) {
+async function completion(t, ui, expected) {
   await sleep(10); await t.send([0x4b]); await sleep(2);
   const r = await t.readExactly(7, 500);
   if (!r) throw new Error('completion poll: timeout');
-  const addr = ((r[2] << 24) | (r[3] << 16) | (r[4] << 8) | r[5]) >>> 0;
-  ui.log(`  radio reports write address: 0x${addr.toString(16).toUpperCase().padStart(8, '0')}`, 'ok');
+  checkReply(r, 0x5b, 'User MAT sum check');
+  const reported = new DataView(r.buffer, r.byteOffset, r.byteLength).getUint32(2);
+  const detail = `reported 0x${reported.toString(16)}, expected 0x${expected.toString(16)}`;
+  if (reported !== expected) throw new Error('User MAT sum mismatch: ' + detail);
+  ui.log('  Radio User MAT sum check: ' + detail, 'ok');
 }
 
 /**
@@ -187,11 +230,8 @@ async function completion(t, ui) {
 export async function flashFirmware(t, opts) {
   const { target, firmware, dryRun = false } = opts;
   const ui = makeUI(opts.ui);
-  if (!dryRun) {
-    if (!firmware) throw new Error('firmware is required unless dryRun');
-    if (firmware.length !== FIRMWARE_SIZE)
-      throw new Error(`expected ${FIRMWARE_SIZE} bytes (${FIRMWARE_SIZE / 1024} KB), got ${firmware.length}`);
-  }
+  if (!dryRun && !firmware) throw new Error('firmware is required unless dryRun');
+  if (firmware) validateImage(firmware, target);
   ui.log(`FT-891 ${target.toUpperCase()} firmware writer${dryRun ? '  (DRY RUN: read-only handshake)' : ''}`);
 
   await t.open(19200);
@@ -216,7 +256,7 @@ export async function flashFirmware(t, opts) {
   await pollStatus(t, '#3', ui);
   await sendPacketAck(t, [0x43], 'Step 11: write confirm', ui);
   await transfer(t, firmware, ui);
-  await completion(t, ui);
+  await completion(t, ui, byteSum(firmware));
 
   ui.log('Firmware written successfully.', 'ok');
   ui.log('Power OFF' + (target === 'main' ? ', slide the rear PGM switch back RIGHT,' : ',') +
@@ -268,6 +308,7 @@ export async function flashDsp(t, opts) {
   const { firmware, dryRun = false } = opts;
   const ui = makeUI(opts.ui);
   if (!dryRun && !firmware) throw new Error('DSP firmware is required unless dryRun');
+  if (firmware) validateDSP(firmware);
   ui.log(`FT-891 DSP firmware writer${dryRun ? '  (DRY RUN: sync only)' : ''}`);
 
   await dspSync(t, ui);
