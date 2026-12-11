@@ -1,7 +1,7 @@
 // Run with Node 22.7+ (ES module syntax detection), no browser or radio.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { flashDsp, flashFirmware, FIRMWARE_SIZE } from './web/src/flash.js';
+import { flashDsp, flashFirmware, FIRMWARE_SIZE, prepareImage } from './web/src/flash.js';
 import { decodeSFL } from './web/src/sfl.js';
 import { applyPatch, applyPatches, hexToBytes, sha256hex } from './web/src/patch.js';
 import { WebSerialTransport } from './web/src/transport.js';
@@ -55,6 +55,88 @@ test('dry run validates the selected board before opening serial', async () => {
     for (const bad of [other, 0, 0xffffffff, 0x1234])
       await assert.rejects(flashFirmware({}, { target, firmware: image(bad), dryRun: true }), /reset vector/);
     await assert.rejects(flashFirmware({}, { target, firmware: new Uint8Array(1) }), /size/);
+  }
+});
+
+test('preflight binds the final bytes to a board and takes a private copy', async () => {
+  const firmware = image();
+  const digest = await sha256hex(firmware);
+  const expected = 'main:' + digest;
+  const opts = { target: 'main', firmware, expected };
+  const prepared = prepareImage('main', opts);
+  firmware[100]++;
+  assert.deepEqual(await prepared, image());
+  for (const dryRun of [true, false]) {
+    // No port functions: these must fail before an open or erase attempt.
+    await assert.rejects(flashFirmware({}, { ...opts, dryRun }), /SHA-256 mismatch/);
+    for (const pin of ['panel:' + digest, digest, 'main:abc', expected + '0'])
+      await assert.rejects(flashFirmware({}, { ...opts, firmware: image(), expected: pin, dryRun }), /SHA-256 mismatch/);
+  }
+  await assert.rejects(flashFirmware({}, { target: 'main', dryRun: true, expected }), /Firmware required/);
+  await assert.rejects(flashFirmware({}, { ...opts, dryRun: true, readback: true }), /real MAIN/);
+  await assert.rejects(flashDsp({}, { ...opts, readback: true }), /real MAIN/);
+  const logs = [];
+  await flashFirmware(radio(), { target: 'main', dryRun: true, ui: { log: msg => logs.push(msg) } });
+  assert.match(logs.join(' '), /Handshake only: no image/);
+});
+
+test('readback is bounded, checks each reply and compares even the last byte', async () => {
+  const firmware = image();
+  const expected = 'main:' + await sha256hex(firmware);
+  for (const [fault, failure, requested] of [
+    ['valid', null, FIRMWARE_SIZE], ['disabled', null, 0], ['sum', /sum mismatch/, 0],
+    ['unsupported', /unsupported/, 1024], ['timeout', /timeout/, 1024],
+    ['count', /invalid read count/, 1024], ['short header', /truncated/, 1024],
+    ['short data', /truncated/, 1024], ['checksum', /bad read reply checksum/, 1024],
+    ['corruption', /flash data mismatch/, FIRMWARE_SIZE],
+  ]) {
+    const base = radio(fault === 'sum' ? { 0x4b: packet(0x5b, 4, 0, 0, 0, 0) } : {});
+    let next = 0, reply, finished = false, sumChecked = false;
+    const fake = {
+      ...base,
+      send(bytes) {
+        base.send(bytes);
+        if (base.cmd !== 0x52) return;
+        assert.ok(finished && sumChecked);
+        assert.equal(bytes.length, 12);
+        assert.deepEqual([...bytes.slice(0, 3)], [0x52, 9, 1]);
+        assert.equal(bytes.reduce((a, b) => a + b, 0) & 255, 0);
+        const fields = new DataView(bytes.buffer, bytes.byteOffset);
+        assert.equal(fields.getUint32(3), next);
+        assert.equal(fields.getUint32(7), 1024);
+        reply = packet(0x52, 0, 0, 4, 0, ...firmware.subarray(next, next + 1024));
+        next += 1024;
+        if (fault === 'unsupported') reply = Uint8Array.of(0xd2, 0x2b);
+        if (fault === 'count') reply[1] = 255;
+        if (fault === 'short header') reply = reply.slice(0, 3);
+        if (fault === 'short data') reply = reply.slice(0, -2);
+        if (fault === 'checksum') reply[reply.length - 1]++;
+        if (fault === 'corruption' && next === firmware.length) {
+          reply[1027]++; reply[1028]--; // preserves both sums
+        }
+      },
+      readExactly(n, timeout) {
+        if (base.cmd === 'end') finished = true;
+        if (base.cmd === 0x4b) sumChecked = true;
+        if (base.cmd !== 0x52) return base.readExactly(n);
+        assert.ok(timeout > 0 && timeout <= 3000 && n <= 1025);
+        if (fault === 'timeout') return null;
+        const chunk = reply.subarray(0, n);
+        reply = reply.subarray(n);
+        return chunk;
+      },
+    };
+    const logs = [];
+    const run = flashFirmware(fake, { target: 'main', firmware, expected, readback: fault !== 'disabled',
+      ui: { log: msg => logs.push(msg) } });
+    if (failure) {
+      await assert.rejects(run, failure);
+      assert.doesNotMatch(logs.join(' '), /successfully|readback matched/);
+    } else {
+      await run;
+      assert.match(logs.join(' '), fault === 'valid' ? /readback matched all 384 KiB/ : /checksum only/);
+    }
+    assert.equal(next, requested, fault);
   }
 });
 

@@ -8,6 +8,7 @@
 // ui.progress(fraction 0..1, detail).
 
 import { sleep, hex, hexSpace } from './util.js';
+import { sha256hex } from './patch.js';
 
 export const FIRMWARE_SIZE = 0x60000; // 384 KB (MAIN and PANEL)
 const BLOCK_SIZE = 128;
@@ -75,6 +76,29 @@ function validateDSP(data) {
     off += 8 + size;
   }
   throw new Error('missing DSP terminator');
+}
+
+// Snapshot the final composition before any asynchronous work. The bytes we
+// hash are the same private copy sent to the writer and compared on readback.
+export async function prepareImage(target, opts) {
+  const { firmware, expected = '', dryRun, readback } = opts;
+  const ui = makeUI(opts.ui);
+  if (readback && (dryRun || target === 'dsp'))
+    throw new Error('Readback requires a real MAIN or PANEL write');
+  if (!firmware) {
+    if (!dryRun || expected !== '') throw new Error('Firmware required for image verification');
+    ui.log('Handshake only: no image supplied or checked.', 'dim');
+    return;
+  }
+  const image = new Uint8Array(firmware);
+  if (target === 'dsp') validateDSP(image);
+  else validateImage(image, target);
+  const actual = target + ':' + await sha256hex(image);
+  if (expected !== '' && expected.toLowerCase() !== actual)
+    throw new Error('Target or SHA-256 mismatch: got ' + actual + '; expected BOARD:SHA256 for the final image');
+  ui.log(expected ? 'Prepared image matches trusted SHA-256: ' + actual :
+    'Prepared image ' + actual + ' (no trusted digest supplied)', expected ? 'ok' : 'dim');
+  return image;
 }
 
 function makeUI(ui = {}) {
@@ -222,16 +246,57 @@ async function completion(t, ui, expected) {
   ui.log('  Radio User MAT sum check: ' + detail, 'ok');
 }
 
+// REJ09B0413-0200 p. 1095. Same-session verification only, never a
+// standalone read: entering the programming state would erase the image.
+async function verifyReadback(t, firmware, ui) {
+  const size = 1024;
+  ui.log('Experimental User MAT readback; keep power on until complete.', 'dim');
+  for (let addr = 0; addr < FIRMWARE_SIZE; addr += size) {
+    const request = Uint8Array.of(0x52, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    const view = new DataView(request.buffer);
+    view.setUint32(3, addr);
+    view.setUint32(7, size);
+    request[11] = checksum(request);
+    try {
+      await t.send(request);
+      // Share one timeout across all parts. A 1 KiB reply at 19200 baud
+      // takes about 0.6 s. Never use the received count for allocation.
+      const deadline = performance.now() + 3000;
+      const read = async (n) => {
+        const remaining = deadline - performance.now();
+        const bytes = remaining > 0 && await t.readExactly(n, remaining);
+        if (!bytes || bytes.length !== n) throw new Error('timeout or truncated read reply');
+        return bytes;
+      };
+      const marker = await read(1);
+      if (marker[0] !== 0x52) throw new Error('memory read rejected or unsupported (0x' + hex(marker[0]) + ')');
+      const count = await read(4);
+      if (new DataView(count.buffer, count.byteOffset, 4).getUint32(0) !== size)
+        throw new Error('invalid read count');
+      const body = await read(size + 1);
+      if ((checksum(marker) + checksum(count) + checksum(body)) & 0xff)
+        throw new Error('bad read reply checksum');
+      for (let i = 0; i < size; i++)
+        if (body[i] !== firmware[addr + i]) throw new Error('flash data mismatch');
+    } catch (err) {
+      throw new Error('Programmed and checksum matched, but readback failed at 0x' +
+        addr.toString(16) + ': ' + err.message, { cause: err });
+    }
+    ui.progress((addr + size) / FIRMWARE_SIZE, 'readback: ' + (addr + size) + ' bytes');
+  }
+  ui.log('User MAT readback matched all 384 KiB byte for byte.', 'ok');
+}
+
 /**
  * Flash MAIN or PANEL firmware.
  * @param {import('./transport.js').WebSerialTransport} t
- * @param {{target:'main'|'panel', firmware?:Uint8Array, dryRun?:boolean, ui?:object}} opts
+ * @param {{target:'main'|'panel', firmware?:Uint8Array, dryRun?:boolean, expected?:string, readback?:boolean, ui?:object}} opts
  */
 export async function flashFirmware(t, opts) {
-  const { target, firmware, dryRun = false } = opts;
+  const { target, dryRun = false, readback = false } = opts;
+  if (target !== 'main' && target !== 'panel') throw new Error('Expected MAIN or PANEL');
   const ui = makeUI(opts.ui);
-  if (!dryRun && !firmware) throw new Error('firmware is required unless dryRun');
-  if (firmware) validateImage(firmware, target);
+  const firmware = await prepareImage(target, opts);
   ui.log(`FT-891 ${target.toUpperCase()} firmware writer${dryRun ? '  (DRY RUN: read-only handshake)' : ''}`);
 
   await t.open(19200);
@@ -240,7 +305,7 @@ export async function flashFirmware(t, opts) {
   await step2Readiness(t, ui);
 
   if (dryRun) {
-    ui.log('DRY RUN OK — reached programming mode (steps 0–2). No erase/write sent.', 'ok');
+    ui.log('DRY RUN OK — handshake complete. No erase, write or readback sent.', 'ok');
     return;
   }
 
@@ -257,6 +322,8 @@ export async function flashFirmware(t, opts) {
   await sendPacketAck(t, [0x43], 'Step 11: write confirm', ui);
   await transfer(t, firmware, ui);
   await completion(t, ui, byteSum(firmware));
+  if (readback) await verifyReadback(t, firmware, ui);
+  else ui.log('User MAT checksum only; flash contents were not read back.', 'dim');
 
   ui.log('Firmware written successfully.', 'ok');
   ui.log('Power OFF' + (target === 'main' ? ', slide the rear PGM switch back RIGHT,' : ',') +
@@ -302,13 +369,12 @@ async function dspTransfer(t, data, ui) {
 /**
  * Flash DSP firmware (raw .dat).
  * @param {import('./transport.js').WebSerialTransport} t
- * @param {{firmware?:Uint8Array, dryRun?:boolean, ui?:object}} opts
+ * @param {{firmware?:Uint8Array, dryRun?:boolean, expected?:string, ui?:object}} opts
  */
 export async function flashDsp(t, opts) {
-  const { firmware, dryRun = false } = opts;
+  const { dryRun = false } = opts;
   const ui = makeUI(opts.ui);
-  if (!dryRun && !firmware) throw new Error('DSP firmware is required unless dryRun');
-  if (firmware) validateDSP(firmware);
+  const firmware = await prepareImage('dsp', opts);
   ui.log(`FT-891 DSP firmware writer${dryRun ? '  (DRY RUN: sync only)' : ''}`);
 
   await dspSync(t, ui);

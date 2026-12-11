@@ -22,7 +22,7 @@
 //	DSP   - slide switch RIGHT (normal); hold [PWR/LOCK]+[F]+[C] at
 //	        power-on (display reads "DSP WRITE MODE").
 //
-// WARNING: Experimental. MAIN, PANEL and DSP are all verified on hardware.
+// WARNING: Experimental. Post-write readback has only been tested in simulation.
 // Use at your own risk and keep the original updater available.
 package main
 
@@ -598,19 +598,7 @@ func dspTransfer(port serial.Port, data []byte) error {
 	return nil
 }
 
-func writeDSP(portName, firmwarePath string, dryRun bool) error {
-	var firmware []byte
-	if !dryRun || firmwarePath != "" {
-		var err error
-		firmware, err = os.ReadFile(firmwarePath)
-		if err != nil {
-			return err
-		}
-		if err := validateDSP(firmware); err != nil {
-			return err
-		}
-	}
-
+func writeDSP(portName, firmwarePath string, firmware []byte, dryRun bool) error {
 	fmt.Println("FT-891 DSP firmware writer  —  DSP WRITE MODE")
 	if dryRun {
 		fmt.Printf("Port: %s   *** DRY RUN: sync only, no data written ***\n", portName)
@@ -655,19 +643,7 @@ func writeDSP(portName, firmwarePath string, dryRun bool) error {
 // MAIN / PANEL write path
 // ---------------------------------------------------------------------------
 
-func writeFirmware(portName, firmwarePath, target string, dryRun bool) error {
-	var firmware []byte
-	if !dryRun || firmwarePath != "" {
-		var err error
-		firmware, err = os.ReadFile(firmwarePath)
-		if err != nil {
-			return err
-		}
-		if err := validateImage(firmware, target); err != nil {
-			return err
-		}
-	}
-
+func writeFirmware(portName, firmwarePath, target string, firmware []byte, dryRun, readback bool) error {
 	modeDesc := map[string]string{"main": "PGM SW mode", "panel": "[BAND]+[FAST] mode"}[target]
 	fmt.Printf("FT-891 %s firmware writer  —  %s\n", strings.ToUpper(target), modeDesc)
 	if dryRun {
@@ -773,7 +749,7 @@ func writeFirmware(portName, firmwarePath, target string, dryRun bool) error {
 	fmt.Println("  Transfer complete")
 
 	fmt.Println("Step 13: Completion poll")
-	if err := stepCompletion(port, byteSum(firmware)); err != nil {
+	if err := verifyProgrammed(port, firmware, readback); err != nil {
 		return err
 	}
 
@@ -796,12 +772,22 @@ func writeFirmware(portName, firmwarePath, target string, dryRun bool) error {
 
 func main() {
 	var (
-		fMain  = flag.Bool("main", false, "Write the MAIN CPU firmware (rear PGM switch LEFT at power-on)")
-		fPanel = flag.Bool("panel", false, "Write the front-panel firmware ([PWR/LOCK]+[BAND]+[FAST] at power-on)")
-		fDSP   = flag.Bool("dsp", false, "Write the DSP firmware (hold [PWR/LOCK]+[F]+[C] at power-on -> \"DSP WRITE MODE\"; firmware is the raw .dat)")
-		fDry   = flag.Bool("dry-run", false, "Run only the read-only handshake and stop BEFORE any erase/write")
-		fList  = flag.Bool("list", false, "List available serial ports and exit")
+		fMain      = flag.Bool("main", false, "Write the MAIN CPU firmware (rear PGM switch LEFT at power-on)")
+		fPanel     = flag.Bool("panel", false, "Write the front-panel firmware ([PWR/LOCK]+[BAND]+[FAST] at power-on)")
+		fDSP       = flag.Bool("dsp", false, "Write the DSP firmware (hold [PWR/LOCK]+[F]+[C] at power-on -> \"DSP WRITE MODE\"; firmware is the raw .dat)")
+		fDry       = flag.Bool("dry-run", false, "Check supplied file and handshake; never erase or write")
+		fPreflight = flag.Bool("preflight", false, "Check a final image without a serial port")
+		fReadback  = flag.Bool("readback", false, "Compare all programmed MAIN/PANEL bytes (experimental)")
+		expected   string
+		fList      = flag.Bool("list", false, "List available serial ports and exit")
 	)
+	flag.Func("expect-sha256", "Trusted BOARD:SHA256 of the final image", func(value string) error {
+		if value == "" || expected != "" {
+			return errors.New("supply one nonempty BOARD:SHA256")
+		}
+		expected = value
+		return nil
+	})
 	flag.Usage = usage
 	flag.Parse()
 
@@ -828,24 +814,49 @@ func main() {
 		fail("exactly one of --main, --panel or --dsp is required")
 	}
 
+	if *fReadback && (*fDry || *fPreflight || target == "dsp") {
+		fail("--readback requires a real MAIN or PANEL write")
+	}
+	if *fPreflight && *fDry {
+		fail("choose either --preflight or --dry-run")
+	}
 	args := flag.Args()
-	if len(args) < 1 {
-		fail("serial port argument is required (e.g. /dev/ttyUSB0 or COM5)")
-	}
-	portName := args[0]
-	firmwarePath := ""
-	if len(args) >= 2 {
-		firmwarePath = args[1]
-	}
-	if !*fDry && firmwarePath == "" {
-		fail("firmware argument is required unless --dry-run is given")
-	}
-
-	var err error
-	if target == "dsp" {
-		err = writeDSP(portName, firmwarePath, *fDry)
+	var portName, firmwarePath string
+	if *fPreflight {
+		if len(args) != 1 {
+			fail("--preflight requires one firmware file and no port")
+		}
+		firmwarePath = args[0]
 	} else {
-		err = writeFirmware(portName, firmwarePath, target, *fDry)
+		if len(args) < 1 || len(args) > 2 {
+			fail("expected PORT [firmware]; put all flags first")
+		}
+		portName = args[0]
+		if len(args) == 2 {
+			firmwarePath = args[1]
+		}
+	}
+	var firmware []byte
+	var err error
+	if firmwarePath != "" {
+		firmware, err = prepareImage(firmwarePath, target, expected)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Preflight failed:", err)
+			os.Exit(1)
+		}
+	} else if !*fDry || expected != "" {
+		fail("firmware required except for a handshake-only dry run")
+	} else {
+		fmt.Println("Handshake only: no image supplied or checked.")
+	}
+	if *fPreflight {
+		fmt.Println("Preflight OK. No radio contacted.")
+		return
+	}
+	if target == "dsp" {
+		err = writeDSP(portName, firmwarePath, firmware, *fDry)
+	} else {
+		err = writeFirmware(portName, firmwarePath, target, firmware, *fDry, *fReadback)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "\nERROR: %v\n", err)
@@ -882,13 +893,17 @@ Usage:
   ft891flash --main  PORT firmware.bin
   ft891flash --panel PORT firmware.bin
   ft891flash --dsp   PORT firmware.dat
-  ft891flash --main --dry-run PORT      (read-only handshake, no erase/write)
+  ft891flash --main --dry-run PORT [firmware.bin]  (handshake; check file if supplied)
+  ft891flash --main --preflight firmware.bin       (offline; no port)
   ft891flash --list                     (list serial ports)
 
 PORT is /dev/ttyUSB0 (Linux), /dev/tty.usbserial-XXXX (macOS) or COMx (Windows).
 Decode an .SFL to .bin first, or apply a patch, with ft891patch. MAIN/PANEL
 firmware must be exactly 384 KB; DSP firmware is the raw .dat.
 
+Optional --expect-sha256 BOARD:SHA256 pins the final image (main, panel or dsp).
+Experimental --readback compares MAIN/PANEL after writing and checking the sum.
+Not a backup: entering programming state erases flash. No standalone reads.
 Flags must come before the PORT/firmware arguments.
 `)
 }

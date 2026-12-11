@@ -67,6 +67,38 @@ boot-table length, checksum and entry-point check.
 Browser dry runs also decode and apply selected patches in memory. A CLI
 dry run checks the image if supplied; omit it for a handshake alone.
 
+### Optional final-image checks
+
+Supply a trusted digest as `main:<64 hex digits>`, `panel:<64 hex digits>` or
+`dsp:<64 hex digits>`. Use the SHA-256 of the **final** decoded and patched
+image (for DSP, the final unpadded file), not the ZIP, SFL or original base.
+Obtain it independently from the build you intend to install. A digest
+printed by this tool alone does not establish trust.
+
+In the browser, enter it under **Flash** and use **Check image offline**
+or a dry run. On the CLI, for example:
+
+```sh
+ft891flash --main --preflight --expect-sha256 "main:$DIGEST" final.bin
+ft891flash --main --dry-run --expect-sha256 "main:$DIGEST" PORT final.bin
+```
+
+Offline checks never open a port. A dry run with no file checks only the
+handshake, not the image or installed flash. Supply the same digest again
+when writing. Each run checks the bytes it will send before contacting the
+radio. The board tag and vector check the selected target, not the switches.
+
+MAIN/PANEL normally verify only the radio's additive sum. For an experimental
+byte comparison, enable readback in the browser or add `--readback` before
+`PORT` on a real write. After the sum matches, the writer compares 384
+one-KiB replies in the same session. Allow several extra minutes. A rejected,
+missing or invalid reply fails verification **after programming**. There is
+no automatic retry or fallback to checksum-only success. This has been tested
+with simulated transports, not on hardware.
+
+**Not a backup:** entering programming state erases flash first. There is no
+standalone read mode. DSP does not use User MAT readback.
+
 ### Power-on / programming modes
 
 | Board | How to enter programming mode |
