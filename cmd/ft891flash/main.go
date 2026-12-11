@@ -27,6 +27,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -257,6 +258,14 @@ func step0Sync(portName, target string) (serial.Port, error) {
 			"Power-cycle into a fresh programming state and retry", got2)
 }
 
+// A Renesas reply contains a marker, payload length, payload and checksum.
+func checkReply(resp []byte, marker byte, label string) error {
+	if len(resp) < 3 || resp[0] != marker || int(resp[1]) != len(resp)-3 || checksum(resp) != 0 {
+		return fmt.Errorf("%s: invalid reply header or checksum: %x", label, resp)
+	}
+	return nil
+}
+
 func step1ModelID(port serial.Port) error {
 	time.Sleep(10 * time.Millisecond)
 	if err := send(port, 0x20); err != nil {
@@ -270,12 +279,12 @@ func step1ModelID(port serial.Port) error {
 	if resp == nil {
 		return fmt.Errorf("model ID query: timeout")
 	}
-	if resp[0] != 0x30 {
-		return fmt.Errorf("unexpected inquiry response (no 0x30 marker): %x", resp)
+	if err := checkReply(resp, 0x30, "model ID"); err != nil {
+		return err
 	}
 	nchars := int(resp[3])
-	if 4+nchars > len(resp) {
-		nchars = len(resp) - 4
+	if nchars > len(resp)-5 {
+		return fmt.Errorf("invalid model ID length: %d", nchars)
 	}
 	code := resp[4 : 4+nchars]
 	if len(code) < 4 || !bytesEqual(code[:4], modelID) {
@@ -298,6 +307,9 @@ func step2Readiness(port serial.Port) error {
 	}
 	if resp == nil {
 		return fmt.Errorf("readiness query: timeout")
+	}
+	if err := checkReply(resp, 0x37, "readiness"); err != nil {
+		return err
 	}
 	if resp[2] != 0x00 || resp[3] != 0x80 {
 		return fmt.Errorf("readiness check failed: %x", resp)
@@ -366,6 +378,9 @@ func stepPollStatus(port serial.Port, label string) error {
 	}
 	if resp == nil {
 		return fmt.Errorf("status poll %s: timeout", label)
+	}
+	if err := checkReply(resp, 0x5f, "status poll "+label); err != nil {
+		return err
 	}
 	if resp[3] != 0x00 {
 		return fmt.Errorf("status poll %s: error code 0x%02X", label, resp[3])
@@ -457,21 +472,10 @@ func stepTransfer(port serial.Port, firmware []byte) error {
 	if err := send(port, append(end, checksum(end))...); err != nil {
 		return err
 	}
-	resp, err := recv(port, 1, 10000*time.Millisecond)
-	if err != nil {
-		return err
-	}
-	if resp == nil || resp[0] != xferAck {
-		got := "timeout"
-		if resp != nil {
-			got = fmt.Sprintf("0x%02X", resp[0])
-		}
-		fmt.Printf("  Warning: end-of-transfer ack was %s (expected 0x06); completion poll will confirm.\n", got)
-	}
-	return nil
+	return expectAck(port, "end-of-transfer", 10*time.Second)
 }
 
-func stepCompletion(port serial.Port) error {
+func stepCompletion(port serial.Port, expected uint32) error {
 	time.Sleep(10 * time.Millisecond)
 	if err := send(port, 0x4B); err != nil {
 		return err
@@ -484,8 +488,14 @@ func stepCompletion(port serial.Port) error {
 	if resp == nil {
 		return fmt.Errorf("completion poll: timeout")
 	}
-	addr := uint32(resp[2])<<24 | uint32(resp[3])<<16 | uint32(resp[4])<<8 | uint32(resp[5])
-	fmt.Printf("  Radio reports write address: 0x%08X\n", addr)
+	if err := checkReply(resp, 0x5b, "User MAT sum check"); err != nil {
+		return err
+	}
+	reported := binary.BigEndian.Uint32(resp[2:6])
+	fmt.Printf("  Radio User MAT sum check: reported 0x%08X, expected 0x%08X\n", reported, expected)
+	if reported != expected {
+		return fmt.Errorf("User MAT sum mismatch: got 0x%08X, want 0x%08X", reported, expected)
+	}
 	return nil
 }
 
@@ -590,10 +600,13 @@ func dspTransfer(port serial.Port, data []byte) error {
 
 func writeDSP(portName, firmwarePath string, dryRun bool) error {
 	var firmware []byte
-	if !dryRun {
+	if !dryRun || firmwarePath != "" {
 		var err error
 		firmware, err = os.ReadFile(firmwarePath)
 		if err != nil {
+			return err
+		}
+		if err := validateDSP(firmware); err != nil {
 			return err
 		}
 	}
@@ -644,15 +657,14 @@ func writeDSP(portName, firmwarePath string, dryRun bool) error {
 
 func writeFirmware(portName, firmwarePath, target string, dryRun bool) error {
 	var firmware []byte
-	if !dryRun {
+	if !dryRun || firmwarePath != "" {
 		var err error
 		firmware, err = os.ReadFile(firmwarePath)
 		if err != nil {
 			return err
 		}
-		if len(firmware) != firmwareSize {
-			return fmt.Errorf("expected %d bytes (%d KB), got %d",
-				firmwareSize, firmwareSize/1024, len(firmware))
+		if err := validateImage(firmware, target); err != nil {
+			return err
 		}
 	}
 
@@ -761,7 +773,7 @@ func writeFirmware(portName, firmwarePath, target string, dryRun bool) error {
 	fmt.Println("  Transfer complete")
 
 	fmt.Println("Step 13: Completion poll")
-	if err := stepCompletion(port); err != nil {
+	if err := stepCompletion(port, byteSum(firmware)); err != nil {
 		return err
 	}
 

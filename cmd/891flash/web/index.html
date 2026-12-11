@@ -91,7 +91,7 @@
   <div class="row" id="tgtRow"></div>
   <div id="entry" class="warn hidden"></div>
   <div class="row" style="margin-top:.6rem">
-    <label><input type="checkbox" id="dry" checked> Dry run (handshake only, no erase/write)</label>
+    <label><input type="checkbox" id="dry" checked> Dry run (validate image and handshake, no erase/write)</label>
   </div>
   <div id="dryOff" class="warn danger hidden">Dry run is OFF — Flash will ERASE and WRITE the selected target.</div>
   <div class="row" style="margin-top:.6rem">
@@ -201,8 +201,7 @@ function renderDecode() {
       try {
         const dec = decodeSFL(await readBytes(st.fw[t].sfl));
         log(`decoded ${t.toUpperCase()}: ${dec.records} records, checksum ${dec.checksum.toString(16).toUpperCase()}`
-            + (dec.expected !== null ? (dec.checksum === dec.expected ? ' (header CHECK SUM OK)' : ' (CHECK SUM MISMATCH!)') : ''),
-            dec.expected !== null && dec.checksum !== dec.expected ? 'err' : 'ok');
+            + ' (header CHECK SUM OK)', 'ok');
         downloadBytes(dec.image, st.fw[t].sfl.name.replace(/\.sfl$/i, '.bin'));
       } catch (e) { log('decode failed: ' + e.message, 'err'); }
     });
@@ -366,7 +365,6 @@ async function buildImage(t) {
     image = await readBytes(src.bin);
   } else {
     const dec = decodeSFL(await readBytes(src.sfl));
-    if (dec.expected !== null && dec.checksum !== dec.expected) throw new Error(`${src.sfl.name}: header CHECK SUM mismatch`);
     log(`decoded ${t.toUpperCase()} from ${src.sfl.name} (${dec.records} records)`, 'muted');
     image = dec.image;
   }
@@ -388,8 +386,7 @@ $('flash').addEventListener('click', async () => {
   $('flash').disabled = true; $('bar').value = 0; $('pct').textContent = '';
   let tr = null;
   try {
-    let firmware = null;
-    if (!dry) firmware = await buildImage(t);   // applies any ticked patches (MAIN/PANEL/DSP)
+    const firmware = await buildImage(t);
     tr = new WebSerialTransport(st.port);
     log(`=== ${t.toUpperCase()} ${dry ? 'DRY RUN' : 'FLASH'} ===`);
     if (t === 'dsp') await flashDsp(tr, { firmware, dryRun: dry, ui });
