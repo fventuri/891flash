@@ -1,12 +1,20 @@
 # FT-891 WAIT Defer (FC-50 scanning)
 
-The goal is to keep the frequency visible during FC-50 band scanning and
-let `WAIT` reappear when the dial stops. Mark, M5TEA, reported an unobscured
-frequency on hardware (2026-11-19), **not** that the message returned.
+Stops the **`WAIT`** status message from covering the frequency digits **while you
+turn the main dial** during FC-50 band scanning, and lets `WAIT` reappear once
+the dial settles so the *"tuner catching up, don't key up yet"* cue still shows
+before transmit.
 
-> [Issue #6](https://github.com/fventuri/891flash/issues/6) reports that the
-> sampled byte is a timer rather than the dial counter. It may keep rearming
-> the hold-off while idle. Do not treat a missing WAIT as a ready indication.
+> **Earlier version tested on hardware** by Mark, M5TEA (2026-11-19) on a radio with an
+> FC-50 ATU: the frequency was no longer covered while scanning a band, though
+> whether `WAIT` reappeared once the dial settled was not separately confirmed.
+> Version 1.3 fixes [issue #6](https://github.com/fventuri/891flash/issues/6) by
+> sampling PANEL's VFO encoder (`panel_enc1_raw` at `0xff241f`) instead of the
+> 1 ms timer; verified in RadioSim, hardware retest on an FC-50 pending.
+> With **no FC-50 attached the image is functionally identical to stock** (the
+> routine sits behind the stock ATU gate and never runs). The hold-off value
+> **K** — how long `WAIT` stays hidden after you stop turning — is at its
+> default and can be tuned (see *Tuning K*).
 
 ## What it does (and doesn't) touch
 
@@ -37,15 +45,14 @@ you scan.
 
 The mod repoints `0x242de` to a cave routine `wait_cave` (`0x2f2e0`) that:
 
-1. compares the byte at `0xff23c4` to its shadow in `0xff8f01`. The design
-   assumes changes imply dial movement; that assumption is disputed (above).
+1. compares PANEL's VFO encoder (`panel_enc1_raw` at `0xff241f`) to a private
+   shadow at `0xff8f01`. The previous version sampled a 1 ms timer instead,
+   so the hold-off could keep restarting even with the dial stationary.
 2. while the counter is changing: arms a hold-off counter (free RAM `0xff8f00`) to
    **K** and returns without drawing WAIT;
 3. while the counter is steady: counts the hold-off down one per display refresh;
    until it reaches 0, still suppress; at 0, run the **stock** WAIT decision (reusing
    the stock draw tails at `0x24302` / `0x2430a`).
-
-Changing K cannot fix a counter that continues to change at rest.
 
 Both RAM bytes (`0xff8f00` hold-off, `0xff8f01` dial shadow) are unused by the stock
 firmware (used RAM ends ~`0xff8e37`; the stack grows down from `0xffc000`).
@@ -78,7 +85,7 @@ h8300-linux-gnu-objcopy -O binary wd.elf wd.bin   # == the cave region hex
 
 The patch (`../../patches/ft891_waitdefer.patch.json`):
 - base: official `AH065_M_V0110.bin` (sha256 `ce63d7…`)
-- **result sha256** `f230cf755b309907975c138defb1a569894cfc44bcb0c6f2c397fbea020e4c25`
+- **result sha256** `bfadc16605be19c3c549d0e995cd05124e029ba082c03ee91ed3f0039c55801b`
 - changes only 2 regions: the 8-byte hook at `0x242de` and the 96-byte cave at `0x2f2e0`.
 
 ## Flashing

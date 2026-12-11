@@ -7,7 +7,7 @@ from_hex	to_hex	size_bytes	patch	notes
 0x2F240	0x2F29A	90	FT-891 QUICK DIAL Fine Steps	qd_labels: 6x15B menu labels
 0x2F2A0	0x2F2CC	44	FT-891 QUICK DIAL Fine Steps	qd_cat_wr: CAT EX1401 write, accepts 0..5
 0x2F2D0	0x2F2D8	8	FT-891 QUICK DIAL Fine Steps	qd_cat_rd: CAT EX1401 read, 3-bit mask
-0x2F2E0	0x2F340	96	FT-891 WAIT Defer (FC-50 scanning)	wait_cave: defer [WAIT] overlay while main dial moving (dial-counter 0xff23c4 + holdoff 0xff8f00/01)
+0x2F2E0	0x2F340	96	FT-891 WAIT Defer (FC-50 scanning)	wait_cave: defer [WAIT] overlay while main dial moving (panel_enc1_raw 0xff241f + holdoff 0xff8f00/01)
 0x2F380	0x2F454	212	FT-891 Band Up/Down	bandkeys (silent_band.s): v3.0 "silent-band" rewrite. Tap [BAND]=up / [FAST]+[BAND]=down via 0xAB9A (dir 0xFF2016.2); suppresses stock the whole time BAND/FAST held, decides on RELEASE; soft-key co-hold => no band step (lets EQ BAND+ chords recall). keyhook-chain handler in TABLE[0] @0x2F7F0; state BANDF 0xFF8F03, spent 0xFF8F02.4, suppress SUP_BU 0xFF8F06. (v2.0 was 176 B @0x2F480, now vacated.)
 0x2F760	0x2F7D6	118	FT-891 Front-Panel Key-Hook Chain	keyhook_chain v1.1: shared 0xCE82 dispatcher. Replays jsr 0xD014/0xD0BC once, calls up to 3 registered handlers from TABLE @0x2F7F0/F4/F8, resumes 0xCE8A unless SUP_BU/SUP_EQ/SUP_PEQ set (hook @0xCE82 -> 0x2F760). v1.1 grew from 2 to 3 slots.
 0x2F7F0	0x2F7FC	12	FT-891 Front-Panel Key-Hook Chain	handler pointer table: slot0 @0x2F7F0 (bandupdown), slot1 @0x2F7F4 (eq graphic keys), slot2 @0x2F7F8 (eq parametric keys); 0xFFFFFFFF = empty/skip. Written in-place by each feature patch, left erased by keyhook_chain itself
