@@ -75,6 +75,7 @@ the same checks as release CI:
 ```sh
 mise install
 mise run check
+node --test cmd/891flash/*.test.mjs  # browser logic, Node 22.7+
 mise run build   # binaries go in dist/
 ```
 

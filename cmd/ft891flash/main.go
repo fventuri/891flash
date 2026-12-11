@@ -22,11 +22,12 @@
 //	DSP   - slide switch RIGHT (normal); hold [PWR/LOCK]+[F]+[C] at
 //	        power-on (display reads "DSP WRITE MODE").
 //
-// WARNING: Experimental. MAIN, PANEL and DSP are all verified on hardware.
+// WARNING: Experimental. Post-write readback has only been tested in simulation.
 // Use at your own risk and keep the original updater available.
 package main
 
 import (
+	"encoding/binary"
 	"errors"
 	"flag"
 	"fmt"
@@ -257,6 +258,14 @@ func step0Sync(portName, target string) (serial.Port, error) {
 			"Power-cycle into a fresh programming state and retry", got2)
 }
 
+// A Renesas reply contains a marker, payload length, payload and checksum.
+func checkReply(resp []byte, marker byte, label string) error {
+	if len(resp) < 3 || resp[0] != marker || int(resp[1]) != len(resp)-3 || checksum(resp) != 0 {
+		return fmt.Errorf("%s: invalid reply header or checksum: %x", label, resp)
+	}
+	return nil
+}
+
 func step1ModelID(port serial.Port) error {
 	time.Sleep(10 * time.Millisecond)
 	if err := send(port, 0x20); err != nil {
@@ -270,12 +279,12 @@ func step1ModelID(port serial.Port) error {
 	if resp == nil {
 		return fmt.Errorf("model ID query: timeout")
 	}
-	if resp[0] != 0x30 {
-		return fmt.Errorf("unexpected inquiry response (no 0x30 marker): %x", resp)
+	if err := checkReply(resp, 0x30, "model ID"); err != nil {
+		return err
 	}
 	nchars := int(resp[3])
-	if 4+nchars > len(resp) {
-		nchars = len(resp) - 4
+	if nchars > len(resp)-5 {
+		return fmt.Errorf("invalid model ID length: %d", nchars)
 	}
 	code := resp[4 : 4+nchars]
 	if len(code) < 4 || !bytesEqual(code[:4], modelID) {
@@ -298,6 +307,9 @@ func step2Readiness(port serial.Port) error {
 	}
 	if resp == nil {
 		return fmt.Errorf("readiness query: timeout")
+	}
+	if err := checkReply(resp, 0x37, "readiness"); err != nil {
+		return err
 	}
 	if resp[2] != 0x00 || resp[3] != 0x80 {
 		return fmt.Errorf("readiness check failed: %x", resp)
@@ -366,6 +378,9 @@ func stepPollStatus(port serial.Port, label string) error {
 	}
 	if resp == nil {
 		return fmt.Errorf("status poll %s: timeout", label)
+	}
+	if err := checkReply(resp, 0x5f, "status poll "+label); err != nil {
+		return err
 	}
 	if resp[3] != 0x00 {
 		return fmt.Errorf("status poll %s: error code 0x%02X", label, resp[3])
@@ -457,21 +472,10 @@ func stepTransfer(port serial.Port, firmware []byte) error {
 	if err := send(port, append(end, checksum(end))...); err != nil {
 		return err
 	}
-	resp, err := recv(port, 1, 10000*time.Millisecond)
-	if err != nil {
-		return err
-	}
-	if resp == nil || resp[0] != xferAck {
-		got := "timeout"
-		if resp != nil {
-			got = fmt.Sprintf("0x%02X", resp[0])
-		}
-		fmt.Printf("  Warning: end-of-transfer ack was %s (expected 0x06); completion poll will confirm.\n", got)
-	}
-	return nil
+	return expectAck(port, "end-of-transfer", 10*time.Second)
 }
 
-func stepCompletion(port serial.Port) error {
+func stepCompletion(port serial.Port, expected uint32) error {
 	time.Sleep(10 * time.Millisecond)
 	if err := send(port, 0x4B); err != nil {
 		return err
@@ -484,8 +488,14 @@ func stepCompletion(port serial.Port) error {
 	if resp == nil {
 		return fmt.Errorf("completion poll: timeout")
 	}
-	addr := uint32(resp[2])<<24 | uint32(resp[3])<<16 | uint32(resp[4])<<8 | uint32(resp[5])
-	fmt.Printf("  Radio reports write address: 0x%08X\n", addr)
+	if err := checkReply(resp, 0x5b, "User MAT sum check"); err != nil {
+		return err
+	}
+	reported := binary.BigEndian.Uint32(resp[2:6])
+	fmt.Printf("  Radio User MAT sum check: reported 0x%08X, expected 0x%08X\n", reported, expected)
+	if reported != expected {
+		return fmt.Errorf("User MAT sum mismatch: got 0x%08X, want 0x%08X", reported, expected)
+	}
 	return nil
 }
 
@@ -588,16 +598,7 @@ func dspTransfer(port serial.Port, data []byte) error {
 	return nil
 }
 
-func writeDSP(portName, firmwarePath string, dryRun bool) error {
-	var firmware []byte
-	if !dryRun {
-		var err error
-		firmware, err = os.ReadFile(firmwarePath)
-		if err != nil {
-			return err
-		}
-	}
-
+func writeDSP(portName, firmwarePath string, firmware []byte, dryRun bool) error {
 	fmt.Println("FT-891 DSP firmware writer  —  DSP WRITE MODE")
 	if dryRun {
 		fmt.Printf("Port: %s   *** DRY RUN: sync only, no data written ***\n", portName)
@@ -642,20 +643,7 @@ func writeDSP(portName, firmwarePath string, dryRun bool) error {
 // MAIN / PANEL write path
 // ---------------------------------------------------------------------------
 
-func writeFirmware(portName, firmwarePath, target string, dryRun bool) error {
-	var firmware []byte
-	if !dryRun {
-		var err error
-		firmware, err = os.ReadFile(firmwarePath)
-		if err != nil {
-			return err
-		}
-		if len(firmware) != firmwareSize {
-			return fmt.Errorf("expected %d bytes (%d KB), got %d",
-				firmwareSize, firmwareSize/1024, len(firmware))
-		}
-	}
-
+func writeFirmware(portName, firmwarePath, target string, firmware []byte, dryRun, readback bool) error {
 	modeDesc := map[string]string{"main": "PGM SW mode", "panel": "[BAND]+[FAST] mode"}[target]
 	fmt.Printf("FT-891 %s firmware writer  —  %s\n", strings.ToUpper(target), modeDesc)
 	if dryRun {
@@ -761,7 +749,7 @@ func writeFirmware(portName, firmwarePath, target string, dryRun bool) error {
 	fmt.Println("  Transfer complete")
 
 	fmt.Println("Step 13: Completion poll")
-	if err := stepCompletion(port); err != nil {
+	if err := verifyProgrammed(port, firmware, readback); err != nil {
 		return err
 	}
 
@@ -784,12 +772,22 @@ func writeFirmware(portName, firmwarePath, target string, dryRun bool) error {
 
 func main() {
 	var (
-		fMain  = flag.Bool("main", false, "Write the MAIN CPU firmware (rear PGM switch LEFT at power-on)")
-		fPanel = flag.Bool("panel", false, "Write the front-panel firmware ([PWR/LOCK]+[BAND]+[FAST] at power-on)")
-		fDSP   = flag.Bool("dsp", false, "Write the DSP firmware (hold [PWR/LOCK]+[F]+[C] at power-on -> \"DSP WRITE MODE\"; firmware is the raw .dat)")
-		fDry   = flag.Bool("dry-run", false, "Run only the read-only handshake and stop BEFORE any erase/write")
-		fList  = flag.Bool("list", false, "List available serial ports and exit")
+		fMain      = flag.Bool("main", false, "Write the MAIN CPU firmware (rear PGM switch LEFT at power-on)")
+		fPanel     = flag.Bool("panel", false, "Write the front-panel firmware ([PWR/LOCK]+[BAND]+[FAST] at power-on)")
+		fDSP       = flag.Bool("dsp", false, "Write the DSP firmware (hold [PWR/LOCK]+[F]+[C] at power-on -> \"DSP WRITE MODE\"; firmware is the raw .dat)")
+		fDry       = flag.Bool("dry-run", false, "Check supplied file and handshake; never erase or write")
+		fPreflight = flag.Bool("preflight", false, "Check a final image without a serial port")
+		fReadback  = flag.Bool("readback", false, "Compare all programmed MAIN/PANEL bytes (experimental)")
+		expected   string
+		fList      = flag.Bool("list", false, "List available serial ports and exit")
 	)
+	flag.Func("expect-sha256", "Trusted BOARD:SHA256 of the final image", func(value string) error {
+		if value == "" || expected != "" {
+			return errors.New("supply one nonempty BOARD:SHA256")
+		}
+		expected = value
+		return nil
+	})
 	flag.Usage = usage
 	flag.Parse()
 
@@ -816,24 +814,49 @@ func main() {
 		fail("exactly one of --main, --panel or --dsp is required")
 	}
 
+	if *fReadback && (*fDry || *fPreflight || target == "dsp") {
+		fail("--readback requires a real MAIN or PANEL write")
+	}
+	if *fPreflight && *fDry {
+		fail("choose either --preflight or --dry-run")
+	}
 	args := flag.Args()
-	if len(args) < 1 {
-		fail("serial port argument is required (e.g. /dev/ttyUSB0 or COM5)")
-	}
-	portName := args[0]
-	firmwarePath := ""
-	if len(args) >= 2 {
-		firmwarePath = args[1]
-	}
-	if !*fDry && firmwarePath == "" {
-		fail("firmware argument is required unless --dry-run is given")
-	}
-
-	var err error
-	if target == "dsp" {
-		err = writeDSP(portName, firmwarePath, *fDry)
+	var portName, firmwarePath string
+	if *fPreflight {
+		if len(args) != 1 {
+			fail("--preflight requires one firmware file and no port")
+		}
+		firmwarePath = args[0]
 	} else {
-		err = writeFirmware(portName, firmwarePath, target, *fDry)
+		if len(args) < 1 || len(args) > 2 {
+			fail("expected PORT [firmware]; put all flags first")
+		}
+		portName = args[0]
+		if len(args) == 2 {
+			firmwarePath = args[1]
+		}
+	}
+	var firmware []byte
+	var err error
+	if firmwarePath != "" {
+		firmware, err = prepareImage(firmwarePath, target, expected)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Preflight failed:", err)
+			os.Exit(1)
+		}
+	} else if !*fDry || expected != "" {
+		fail("firmware required except for a handshake-only dry run")
+	} else {
+		fmt.Println("Handshake only: no image supplied or checked.")
+	}
+	if *fPreflight {
+		fmt.Println("Preflight OK. No radio contacted.")
+		return
+	}
+	if target == "dsp" {
+		err = writeDSP(portName, firmwarePath, firmware, *fDry)
+	} else {
+		err = writeFirmware(portName, firmwarePath, target, firmware, *fDry, *fReadback)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "\nERROR: %v\n", err)
@@ -870,13 +893,17 @@ Usage:
   ft891flash --main  PORT firmware.bin
   ft891flash --panel PORT firmware.bin
   ft891flash --dsp   PORT firmware.dat
-  ft891flash --main --dry-run PORT      (read-only handshake, no erase/write)
+  ft891flash --main --dry-run PORT [firmware.bin]  (handshake; check file if supplied)
+  ft891flash --main --preflight firmware.bin       (offline; no port)
   ft891flash --list                     (list serial ports)
 
 PORT is /dev/ttyUSB0 (Linux), /dev/tty.usbserial-XXXX (macOS) or COMx (Windows).
 Decode an .SFL to .bin first, or apply a patch, with ft891patch. MAIN/PANEL
 firmware must be exactly 384 KB; DSP firmware is the raw .dat.
 
+Optional --expect-sha256 BOARD:SHA256 pins the final image (main, panel or dsp).
+Experimental --readback compares MAIN/PANEL after writing and checking the sum.
+Not a backup: entering programming state erases flash. No standalone reads.
 Flags must come before the PORT/firmware arguments.
 `)
 }

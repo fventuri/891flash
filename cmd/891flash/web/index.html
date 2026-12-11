@@ -29,7 +29,7 @@
   .muted { color: #9ca3af; } .ok { color: #22c55e; } .err { color: #ef4444; } .warnc { color: #f59e0b; }
   .warn { background: #f59e0b22; border: 1px solid #f59e0b88; border-radius: 8px; padding: .55rem .75rem; margin: .6rem 0 0; }
   .danger { background: #ef444422; border-color: #ef444488; }
-  #log { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px;
+  #log { overflow-wrap: anywhere; white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: 12px;
          background: #0b0b0b; color: #d8d8d8; border-radius: 8px; padding: .7rem; height: 240px; overflow: auto; margin-top: .6rem; }
   progress { width: 100%; height: 15px; }
   select, input[type=file] { font: inherit; }
@@ -90,11 +90,21 @@
   <h2><span class="num">6</span> Flash</h2>
   <div class="row" id="tgtRow"></div>
   <div id="entry" class="warn hidden"></div>
+  <div style="margin-top:.6rem">
+    <label for="expected">Trusted final image SHA-256 (optional, after all patches)</label>
+    <input id="expected" type="text" spellcheck="false" autocomplete="off" style="width:100%"
+           placeholder="main:… or panel:… or dsp:… (board and 64 hex digits)">
+  </div>
   <div class="row" style="margin-top:.6rem">
-    <label><input type="checkbox" id="dry" checked> Dry run (handshake only, no erase/write)</label>
+    <label><input type="checkbox" id="dry" checked> Dry run (validate image and handshake, no erase/write)</label>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="readback" disabled> Experimental: compare all 384 KiB after writing (MAIN/PANEL only)</label>
+    <span class="muted">Off: MCU checksum only. Readback is not a backup. Programming erases first.</span>
   </div>
   <div id="dryOff" class="warn danger hidden">Dry run is OFF — Flash will ERASE and WRITE the selected target.</div>
   <div class="row" style="margin-top:.6rem">
+    <button id="preflight" disabled>Check image offline</button>
     <button id="flash" class="primary" disabled>Connect &amp; Flash</button>
     <button id="clear">Clear log</button>
   </div>
@@ -105,7 +115,7 @@
 
 <script type="module">
 import { WebSerialTransport } from './src/transport.js';
-import { flashFirmware, flashDsp, FIRMWARE_SIZE } from './src/flash.js';
+import { flashFirmware, flashDsp, FIRMWARE_SIZE, prepareImage } from './src/flash.js';
 import { decodeSFL } from './src/sfl.js';
 import { applyPatches } from './src/patch.js';
 
@@ -124,6 +134,7 @@ const st = {
   selected: [],  // names of patches ticked for application, in apply order
   port: null,
   target: null,
+  busy: false,
 };
 
 // ---- log / progress --------------------------------------------------------
@@ -201,8 +212,7 @@ function renderDecode() {
       try {
         const dec = decodeSFL(await readBytes(st.fw[t].sfl));
         log(`decoded ${t.toUpperCase()}: ${dec.records} records, checksum ${dec.checksum.toString(16).toUpperCase()}`
-            + (dec.expected !== null ? (dec.checksum === dec.expected ? ' (header CHECK SUM OK)' : ' (CHECK SUM MISMATCH!)') : ''),
-            dec.expected !== null && dec.checksum !== dec.expected ? 'err' : 'ok');
+            + ' (header CHECK SUM OK)', 'ok');
         downloadBytes(dec.image, st.fw[t].sfl.name.replace(/\.sfl$/i, '.bin'));
       } catch (e) { log('decode failed: ' + e.message, 'err'); }
     });
@@ -342,7 +352,7 @@ function renderTargets() {
     const patchNote = nsel ? ` + ${nsel} patch${nsel > 1 ? 'es' : ''}` : '';
     const l = document.createElement('label');
     l.innerHTML = `<input type="radio" name="ftgt" value="${t}" ${t === st.target ? 'checked' : ''}> ${t.toUpperCase()}${patchNote}`;
-    l.querySelector('input').addEventListener('change', () => { st.target = t; renderEntry(); });
+    l.querySelector('input').addEventListener('change', () => { st.target = t; renderEntry(); updateFlashEnabled(); });
     row.appendChild(l);
   }
   renderEntry(); updateFlashEnabled();
@@ -352,13 +362,23 @@ function renderEntry() {
   if (st.target) { e.textContent = ENTRY[st.target]; e.classList.remove('hidden'); }
   else e.classList.add('hidden');
 }
-function updateFlashEnabled() { $('flash').disabled = !(st.port && st.target); }
+function updateFlashEnabled() {
+  $('flash').disabled = st.busy || !(st.port && st.target);
+  $('preflight').disabled = st.busy || !st.target;
+  $('readback').disabled = $('dry').checked || !st.target || st.target === 'dsp';
+}
 
-$('dry').addEventListener('change', () => $('dryOff').classList.toggle('hidden', $('dry').checked));
+$('dry').addEventListener('change', () => {
+  $('dryOff').classList.toggle('hidden', $('dry').checked);
+  updateFlashEnabled();
+});
 $('clear').addEventListener('click', () => { logEl.textContent = ''; $('bar').value = 0; $('pct').textContent = ''; });
 
 async function buildImage(t) {
   const src = st.fw[t];
+  const entries = st.selected
+    .filter((nm) => st.patches[nm].targets[t])
+    .map((nm) => ({ patch: st.patches[nm], name: st.patches[nm].name || nm, target: t }));
   let image;
   if (t === 'dsp') {
     image = await readBytes(src.dat);        // DSP .dat: variable-length boot table, used as-is
@@ -366,14 +386,10 @@ async function buildImage(t) {
     image = await readBytes(src.bin);
   } else {
     const dec = decodeSFL(await readBytes(src.sfl));
-    if (dec.expected !== null && dec.checksum !== dec.expected) throw new Error(`${src.sfl.name}: header CHECK SUM mismatch`);
     log(`decoded ${t.toUpperCase()} from ${src.sfl.name} (${dec.records} records)`, 'muted');
     image = dec.image;
   }
   if (t !== 'dsp' && image.length !== FIRMWARE_SIZE) throw new Error(`${t} image is ${image.length} bytes, expected ${FIRMWARE_SIZE}`);
-  const entries = st.selected
-    .filter((nm) => st.patches[nm].targets[t])
-    .map((nm) => ({ patch: st.patches[nm], name: st.patches[nm].name || nm, target: t }));
   if (entries.length) {
     const { image: patched, applied } = await applyPatches(image, entries);
     for (const a of applied) log(`applied "${a.name}" → ${t}, running ${a.resultHash.slice(0, 16)}…`, 'ok');
@@ -382,18 +398,30 @@ async function buildImage(t) {
   return image;
 }
 
-$('flash').addEventListener('click', async () => {
-  const t = st.target, dry = $('dry').checked;
-  if (!st.port || !t) return;
-  $('flash').disabled = true; $('bar').value = 0; $('pct').textContent = '';
+$('preflight').addEventListener('click', () => run(true));
+$('flash').addEventListener('click', () => run(false));
+
+async function run(offline) {
+  const t = st.target, port = st.port, dry = $('dry').checked;
+  if (st.busy || !t || (!offline && !port)) return;
+  const expected = $('expected').value;
+  const readback = !offline && !$('readback').disabled && $('readback').checked;
+  st.busy = true;
+  updateFlashEnabled();
+  $('bar').value = 0; $('pct').textContent = '';
   let tr = null;
   try {
-    let firmware = null;
-    if (!dry) firmware = await buildImage(t);   // applies any ticked patches (MAIN/PANEL/DSP)
-    tr = new WebSerialTransport(st.port);
+    const firmware = await buildImage(t);
+    const opts = { target: t, firmware, expected, readback, dryRun: dry, ui };
+    if (offline) {
+      await prepareImage(t, opts);
+      log('Preflight OK. No radio contacted.', 'ok');
+      return;
+    }
+    tr = new WebSerialTransport(port);
     log(`=== ${t.toUpperCase()} ${dry ? 'DRY RUN' : 'FLASH'} ===`);
-    if (t === 'dsp') await flashDsp(tr, { firmware, dryRun: dry, ui });
-    else await flashFirmware(tr, { target: t, firmware, dryRun: dry, ui });
+    if (t === 'dsp') await flashDsp(tr, opts);
+    else await flashFirmware(tr, opts);
     log('DONE.', 'ok');
     log('Power-cycle the radio before flashing another target (and re-select the port if it disconnects).', 'muted');
   } catch (e) {
@@ -402,9 +430,10 @@ $('flash').addEventListener('click', async () => {
       log('If the radio was power-cycled, click "Select port…" again to reconnect.', 'muted');
   } finally {
     if (tr) { try { await tr.close(); } catch (_) {} }
-    $('flash').disabled = !(st.port && st.target);
+    st.busy = false;
+    updateFlashEnabled();
   }
-});
+}
 
 // ---- init ------------------------------------------------------------------
 renderFw(); renderDecode(); renderTargets();

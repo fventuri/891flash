@@ -46,7 +46,7 @@ export class WebSerialTransport {
         if (value && value.length) {
           const m = new Uint8Array(this.buf.length + value.length);
           m.set(this.buf); m.set(value, this.buf.length); this.buf = m;
-          if (this._waiter) { const w = this._waiter; this._waiter = null; w(); }
+          if (this._waiter) this._waiter();
         }
       }
     } catch (_) { /* reader cancelled on teardown */ }
@@ -65,8 +65,13 @@ export class WebSerialTransport {
       const rem = deadline - performance.now();
       if (rem <= 0) break;
       await new Promise((res) => {
-        this._waiter = res;
-        setTimeout(() => { if (this._waiter === res) { this._waiter = null; res(); } }, rem);
+        const wake = () => {
+          clearTimeout(timer);
+          this._waiter = null;
+          res();
+        };
+        const timer = setTimeout(wake, rem);
+        this._waiter = wake;
       });
     }
     if (this.buf.length < n) return null;
