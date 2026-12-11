@@ -16,10 +16,7 @@
 	;; replicate the stock WAIT decision and reuse its draw tails, gated by our own
 	;; dial-motion detector.
 	;;
-	;; Motion detection: we do NOT use the firmware's 0xff200d.3 "dial moved" bit —
-	;; on hardware that bit proved transient/noisy (it toggles even at rest).
-	;; Instead we watch the raw dial counter 0xff23c4 (the byte the firmware itself
-	;; diffs against its shadow 0xff23c5 at 0x2c7e8) against our OWN shadow at
+	;; Compare PANEL's VFO encoder (panel_enc1_raw) with our shadow at
 	;; 0xff8f01: if it changed since last refresh the dial is turning.  A hold-off
 	;; counter at 0xff8f00 keeps WAIT suppressed for K refreshes after the last
 	;; change, so brief counter jitter can't flicker WAIT and WAIT returns a beat
@@ -36,7 +33,7 @@
 	.text
 	.globl	_wait_cave
 _wait_cave:
-	mov.b	@0xff23c4:32, r0l	; live main-dial counter
+	mov.b	@0xff241f:32, r0l	; live main-dial counter
 	mov.b	@0xff8f01:32, r0h	; our shadow of it
 	cmp.b	r0h, r0l
 	beq	.Lidle			; unchanged -> dial not turning this pass
