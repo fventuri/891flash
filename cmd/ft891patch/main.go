@@ -154,122 +154,127 @@ func buildSrec(rtype byte, addr int, data []byte) string {
 // SFL decode / encode
 // ---------------------------------------------------------------------------
 
-var reCheckSum = regexp.MustCompile(`[0-9A-Fa-f]{8}(\()`)
+var reCheckSum = regexp.MustCompile(`(\[CHECK SUM\]\s*)([0-9A-Fa-f]{8})\(`)
 
-// decodeSFL decodes an SFL file into a 0x60000 image plus the literal comment
-// header lines (everything before the first "VS" record).
+// Preserve the literal header for re-encoding. Split on LF without converting
+// cipher bytes to text or advancing the cipher across line endings.
 func decodeSFL(data []byte) (image []byte, header [][]byte, err error) {
-	lines := bytes.Split(data, []byte("\r\n"))
-	image = bytes.Repeat([]byte{0xFF}, imageSize)
-
-	// Header = literal lines preceding the first VS record.
-	vsIdx := -1
-	for i, ln := range lines {
-		if bytes.HasPrefix(ln, []byte("VS")) {
-			vsIdx = i
-			break
-		}
-	}
-	if vsIdx < 0 {
-		return nil, nil, fmt.Errorf("no VS record found - not a valid SFL file")
-	}
-	for _, ln := range lines[:vsIdx] {
-		header = append(header, append([]byte{}, ln...))
-	}
-
-	ctr := 0
-	vsSeen := false
-	for _, ln := range lines {
-		if len(ln) == 0 || ln[0] == ';' {
+	image = bytes.Repeat([]byte{0xff}, imageSize)
+	ctr, written := 0, 0
+	var expected *uint32
+	started, ended := false, false
+	for i, line := range bytes.Split(data, []byte{'\n'}) {
+		line = bytes.TrimSuffix(line, []byte{'\r'})
+		if !started && !bytes.HasPrefix(line, []byte("VS")) {
+			header = append(header, line)
+			if bytes.Contains(line, []byte("[CHECK SUM]")) {
+				fields := reCheckSum.FindSubmatch(line)
+				if fields == nil || expected != nil {
+					return nil, nil, fmt.Errorf("invalid SFL [CHECK SUM] header")
+				}
+				n, _ := strconv.ParseUint(string(fields[2]), 16, 32)
+				value := uint32(n)
+				expected = &value
+			}
 			continue
 		}
-		var prefix string
-		var enc []byte
-		switch {
-		case bytes.HasPrefix(ln, []byte("VS")):
-			vsSeen = true
+		if len(line) == 0 || line[0] == ';' {
+			continue
+		}
+		if ended {
+			return nil, nil, fmt.Errorf("unexpected data after SFL end record")
+		}
+		prefix := ""
+		if !started {
+			started = true
 			prefix = "S0"
-			enc = ln[2:]
-		case vsSeen:
-			prefix = ""
-			enc = ln
-		default:
-			continue
+			line = line[2:]
 		}
-		dec, nctr := cipherDecode(enc, ctr)
-		ctr = nctr
-		rec := prefix + string(dec)
-		kind, addr, rdata, perr := parseSrec(rec)
-		if perr != nil {
-			return nil, nil, fmt.Errorf("bad S-record %q: %w", rec, perr)
+		dec, next := cipherDecode(line, ctr)
+		ctr = next
+		kind, addr, payload, err := parseSrec(prefix + string(dec))
+		if err != nil {
+			return nil, nil, fmt.Errorf("SFL line %d: %w", i+1, err)
 		}
 		switch kind {
 		case "end":
-			return image, header, nil
+			ended = true
 		case "data":
-			for i, b := range rdata {
-				if addr+i >= 0 && addr+i < len(image) {
-					image[addr+i] = b
-				}
-			}
+			copy(image[addr:], payload)
+			written += len(payload)
 		}
+	}
+	if !started || written == 0 || !ended {
+		return nil, nil, fmt.Errorf("incomplete SFL: need VS, data and end record")
+	}
+	if expected == nil || imageSum(image) != *expected {
+		return nil, nil, fmt.Errorf("missing or mismatched SFL [CHECK SUM]")
 	}
 	return image, header, nil
 }
 
-// parseSrec parses a decoded S-record string.
+func imageSum(image []byte) uint32 {
+	var sum uint32
+	for _, b := range image {
+		sum += uint32(b)
+	}
+	return sum
+}
+
 func parseSrec(rec string) (kind string, addr int, data []byte, err error) {
 	if len(rec) < 4 || rec[0] != 'S' {
 		return "", 0, nil, fmt.Errorf("not an S-record")
 	}
-	rtype := rec[1]
-	count64, err := strconv.ParseInt(rec[2:4], 16, 0)
-	if err != nil {
-		return "", 0, nil, err
+	raw, err := hex.DecodeString(rec[2:])
+	if err != nil || len(raw) != int(raw[0])+1 {
+		return "", 0, nil, fmt.Errorf("invalid S-record hex or count")
 	}
-	count := int(count64)
-	var addrLen, dataLen, addrEnd int
-	switch rtype {
-	case '0':
-		return "skip", 0, nil, nil
-	case '7', '8', '9':
-		return "end", 0, nil, nil
-	case '1':
-		addrLen, dataLen = 4, count-3
-	case '2':
-		addrLen, dataLen = 6, count-4
-	case '3':
-		addrLen, dataLen = 8, count-5
+	var sum byte
+	for _, b := range raw {
+		sum += b
+	}
+	if sum != 0xff {
+		return "", 0, nil, fmt.Errorf("bad S-record checksum")
+	}
+	var width int
+	switch rec[1] {
+	case '0', '1', '9':
+		width = 2
+	case '2', '8':
+		width = 3
+	case '3', '7':
+		width = 4
 	default:
+		return "", 0, nil, fmt.Errorf("unsupported S-record type")
+	}
+	if len(raw) < width+2 {
+		return "", 0, nil, fmt.Errorf("short S-record address")
+	}
+	data = raw[1+width : len(raw)-1]
+	if rec[1] == '0' {
 		return "skip", 0, nil, nil
 	}
-	addrEnd = 4 + addrLen
-	a, err := strconv.ParseInt(rec[4:addrEnd], 16, 0)
-	if err != nil {
-		return "", 0, nil, err
-	}
-	if dataLen < 0 || addrEnd+dataLen*2 > len(rec) {
-		return "", 0, nil, fmt.Errorf("truncated data field")
-	}
-	data = make([]byte, dataLen)
-	for i := 0; i < dataLen; i++ {
-		b, err := strconv.ParseInt(rec[addrEnd+i*2:addrEnd+i*2+2], 16, 0)
-		if err != nil {
-			return "", 0, nil, err
+	if rec[1] >= '7' {
+		if len(data) != 0 {
+			return "", 0, nil, fmt.Errorf("invalid S-record terminator")
 		}
-		data[i] = byte(b)
+		return "end", 0, nil, nil
 	}
-	return "data", int(a), data, nil
+	var address uint32
+	for _, b := range raw[1 : 1+width] {
+		address = address<<8 | uint32(b)
+	}
+	if address >= imageSize || len(data) > imageSize-int(address) {
+		return "", 0, nil, fmt.Errorf("S-record outside image at 0x%x", address)
+	}
+	return "data", int(address), data, nil
 }
 
 // encodeSFL encodes a 0x60000 image into SFL bytes. If header is non-nil those
 // literal comment lines are reused (with the [CHECK SUM] value refreshed);
 // otherwise a fresh header is generated from meta.
 func encodeSFL(image []byte, header [][]byte, meta headerMeta) []byte {
-	var checksum uint32
-	for _, b := range image {
-		checksum += uint32(b)
-	}
+	checksum := imageSum(image)
 
 	// Store address 0 up to the last non-0xFF byte.
 	end := 0
@@ -285,7 +290,7 @@ func encodeSFL(image []byte, header [][]byte, meta headerMeta) []byte {
 	if header != nil {
 		for _, h := range header {
 			if bytes.Contains(h, []byte("[CHECK SUM]")) {
-				h = reCheckSum.ReplaceAll(h, []byte(fmt.Sprintf("%08X$1", checksum)))
+				h = reCheckSum.ReplaceAll(h, []byte(fmt.Sprintf("${1}%08X(", checksum)))
 			}
 			lines = append(lines, append([]byte{}, h...))
 		}
@@ -398,7 +403,11 @@ func applyRegions(image []byte, regions []Region, written *[]byteRange, requireE
 		pre = label + ": "
 	}
 	for _, r := range regions {
-		off, err := strconv.ParseInt(strings.TrimSpace(r.Offset), 0, 64)
+		// Unprefixed offsets used to mean decimal here but hex in the browser.
+		if !strings.HasPrefix(r.Offset, "0x") && !strings.HasPrefix(r.Offset, "0X") {
+			return fmt.Errorf("%soffset %q must use 0x-prefixed hex", pre, r.Offset)
+		}
+		off, err := strconv.ParseUint(r.Offset[2:], 16, 63)
 		if err != nil {
 			return fmt.Errorf("%sbad offset %q: %w", pre, r.Offset, err)
 		}
@@ -406,10 +415,10 @@ func applyRegions(image []byte, regions []Region, written *[]byteRange, requireE
 		if err != nil {
 			return fmt.Errorf("%sbad hex at %s: %w", pre, r.Offset, err)
 		}
-		start, end := int(off), int(off)+len(data)
-		if start < 0 || end > len(image) {
+		if len(data) == 0 || off > uint64(len(image)) || len(data) > len(image)-int(off) {
 			return fmt.Errorf("%sregion at %s (%d bytes) is out of range", pre, r.Offset, len(data))
 		}
+		start, end := int(off), int(off)+len(data)
 		if r.Expect != "" {
 			exp, err := hex.DecodeString(strings.TrimSpace(r.Expect))
 			if err != nil {
@@ -441,6 +450,16 @@ func applyRegions(image []byte, regions []Region, written *[]byteRange, requireE
 	return nil
 }
 
+// A growing DSP patch must supply at least as many bytes as it appends.
+// Bound allocation by the supplied data, not an untrusted result_size.
+func regionBytes(regions []Region) int {
+	total := 0
+	for _, r := range regions {
+		total += len(r.Hex) / 2
+	}
+	return total
+}
+
 // selectTarget picks the patch target whose base_sha256 matches the image.
 func selectTarget(pf *PatchFile, baseHash, override string) (string, *Target, error) {
 	if override != "" {
@@ -448,7 +467,7 @@ func selectTarget(pf *PatchFile, baseHash, override string) (string, *Target, er
 		if !ok {
 			return "", nil, fmt.Errorf("no target %q in patch (have %s)", override, targetNames(pf))
 		}
-		if t.BaseSHA256 != "" && t.BaseSHA256 != baseHash {
+		if t.BaseSHA256 != baseHash {
 			return "", nil, fmt.Errorf("input does not match target %q:\n  expected base %s\n  got          %s",
 				override, t.BaseSHA256, baseHash)
 		}
@@ -515,7 +534,7 @@ func cmdPatch(args []string) error {
 	fs.Var(&patchPaths, "patch", "patch JSON file (repeat -patch to stack several)")
 	fs.StringVar(&outPath, "out", "", "output file (defaults next to input with _patched suffix)")
 	fs.StringVar(&typeOverride, "type", "", "force input type: bin|sfl")
-	fs.StringVar(&targetOverride, "target", "", "force patch target (e.g. main|panel); default: auto by hash")
+	fs.StringVar(&targetOverride, "target", "", "select patch target (e.g. main|panel); default: auto by hash")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -543,96 +562,85 @@ func cmdPatch(args []string) error {
 		// DSP boot table: use the bytes exactly as they are — no 0x60000 padding.
 		image = append([]byte(nil), raw...)
 	default:
-		image, err = padImage(raw)
-		if err != nil {
-			return err
+		if len(raw) != imageSize {
+			return fmt.Errorf("expected %d-byte BIN, got %d bytes", imageSize, len(raw))
 		}
+		image = raw
 	}
 
 	baseHash := sha256hex(image)
 
-	// Pre-load all patch files so dependency/conflict checks run before mutating
-	// the image. The first patch selects the target (by base hash, or -target);
-	// later patches reuse that target and rely on per-region `expect` (the base
-	// hash no longer matches once the image is modified). Overlapping regions
-	// across patches conflict and error.
+	// Select and validate against the original image, then check dependencies
+	// across the selected board before applying any regions.
 	type loadedPatch struct {
-		path  string
-		pf    *PatchFile
-		id    string
-		label string
+		path, label string
+		target      *Target
 	}
-	loaded := make([]loadedPatch, 0, len(patchPaths))
+	var loaded []loadedPatch
+	var deps []patchDepEntry
+	baseSize := len(image)
+	tgt := targetOverride
 	for _, pp := range patchPaths {
 		pf, err := loadPatch(pp)
 		if err != nil {
 			return err
 		}
-		loaded = append(loaded, loadedPatch{
-			path:  pp,
-			pf:    pf,
-			id:    patchID(pf, pp),
-			label: patchLabel(pf, pp),
-		})
-	}
-
-	tgt := targetOverride
-	if tgt == "" {
-		name, _, err := selectTarget(loaded[0].pf, baseHash, "")
+		if tgt != "" && len(patchPaths) > 1 {
+			if _, ok := pf.Targets[tgt]; !ok {
+				fmt.Printf("  skipping %s: no target %q (has %s)\n", filepath.Base(pp), tgt, targetNames(pf))
+				continue
+			}
+		}
+		name, t, err := selectTarget(pf, baseHash, tgt)
 		if err != nil {
 			return err
 		}
 		tgt = name
-	}
-
-	var applicable []patchDepEntry
-	for _, lp := range loaded {
-		if _, ok := lp.pf.Targets[tgt]; ok {
-			applicable = append(applicable, patchDepEntry{
-				id:        lp.id,
-				label:     lp.label,
-				requires:  lp.pf.Requires,
-				conflicts: lp.pf.Conflicts,
-			})
+		if t.BaseSize != baseSize {
+			return fmt.Errorf("target %q: expected base size %d, got %d", name, t.BaseSize, baseSize)
 		}
+		if (ftype == "dat") != (t.Format == "dat") || (t.Format != "" && t.Format != "dat") {
+			return fmt.Errorf("invalid patch format %q for %s", t.Format, ftype)
+		}
+		label := patchLabel(pf, pp)
+		loaded = append(loaded, loadedPatch{path: pp, label: label, target: t})
+		deps = append(deps, patchDepEntry{
+			id: patchID(pf, pp), label: label,
+			requires: pf.Requires, conflicts: pf.Conflicts,
+		})
 	}
-	if err := validatePatchDeps(applicable); err != nil {
+	if len(loaded) == 0 {
+		return fmt.Errorf("no patches for target %q", tgt)
+	}
+	if err := validatePatchDeps(deps); err != nil {
 		return err
 	}
 
 	var written []byteRange
-	for _, lp := range loaded {
-		cur := sha256hex(image)
-		tt, ok := lp.pf.Targets[tgt]
-		if !ok {
-			fmt.Printf("  skipping %s: no target %q (has %s)\n", filepath.Base(lp.path), tgt, targetNames(lp.pf))
-			continue
+	var resultHash string
+	for i, lp := range loaded {
+		t := lp.target
+		if t.Format == "dat" {
+			if i != 0 {
+				return fmt.Errorf("cannot stack DSP patches")
+			}
+			if t.ResultSize != 0 && t.ResultSize != baseSize {
+				if t.ResultSize < baseSize || t.ResultSize-baseSize > regionBytes(t.Regions) {
+					return fmt.Errorf("invalid DSP result size %d", t.ResultSize)
+				}
+				image = append(image, make([]byte, t.ResultSize-baseSize)...)
+			}
 		}
-		t, name := &tt, tgt
-		baseMatches := t.BaseSHA256 != "" && t.BaseSHA256 == cur
-		// A "dat" (DSP) target may grow (or shrink) the file; resize to result_size
-		// first so the append region at offset==base_size lands in range. The correct
-		// length/checksum header bytes ride along as ordinary regions, so there is no
-		// DSP-checksum math here — applying the regions reproduces the exact image.
-		if t.Format == "dat" && t.ResultSize > 0 && t.ResultSize != len(image) {
-			resized := make([]byte, t.ResultSize)
-			copy(resized, image)
-			image = resized
-		}
-		if err := applyRegions(image, t.Regions, &written, !baseMatches, lp.label); err != nil {
+		if err := applyRegions(image, t.Regions, &written, i > 0, lp.label); err != nil {
 			return err
 		}
-		res := sha256hex(image)
-		// Verify the whole-image result only for a lone patch that declares one
-		// (matches single-patch behavior; a chain's intermediate hashes won't match).
-		if len(patchPaths) == 1 && t.ResultSHA256 != "" && t.ResultSHA256 != res {
-			return fmt.Errorf("post-patch checksum mismatch for target %q:\n  expected %s\n  got      %s\n  (the patch did not produce the expected result)",
-				name, t.ResultSHA256, res)
+		resultHash = sha256hex(image)
+		// Skipped boards do not turn a single applied patch into a stack.
+		if len(loaded) == 1 && t.ResultSHA256 != "" && t.ResultSHA256 != resultHash {
+			return fmt.Errorf("post-patch checksum mismatch for target %q: expected %s, got %s", tgt, t.ResultSHA256, resultHash)
 		}
-		fmt.Printf("  applied %-28s target %q  -> %s\n", filepath.Base(lp.path), name, res[:16]+"…")
+		fmt.Printf("  applied %-28s target %q  -> %s\n", filepath.Base(lp.path), tgt, resultHash[:16]+"…")
 	}
-	resultHash := sha256hex(image)
-	name := tgt
 
 	if outPath == "" {
 		outPath = defaultOut(inPath, ftype)
@@ -652,7 +660,7 @@ func cmdPatch(args []string) error {
 		return err
 	}
 
-	fmt.Printf("Done: %d patch(es) on target %q (%s)\n", len(patchPaths), name, ftype)
+	fmt.Printf("Done: %d patch(es) on target %q (%s)\n", len(loaded), tgt, ftype)
 	fmt.Printf("  base   SHA-256 %s\n", baseHash)
 	fmt.Printf("  result SHA-256 %s\n", resultHash)
 	fmt.Printf("  wrote %s\n", outPath)
