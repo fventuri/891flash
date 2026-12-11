@@ -13,6 +13,6 @@ from_hex	to_hex	size_bytes	patch	notes
 0x2F600	0x2F740	320	FT-891 Per-Mode Soft Keys	modekeys: per-mode [A]/[B]/[C] soft keys (hook @0x15EE, FRAM 0x5600-0x560D, RAM 0xFF8F08-0xFF8F0D)
 0x2F860	0x2F928	200	FT-891 DSP-FFT Scope (ZS CAT)	caveSCOPE: cooperative [FF][B0] poll sender. [STACKABLE — the whole ZS scope sits in [0x2F860,0x300D6), above every other patch's cave (ifshift ends 0x2F596).]
 0x2FA00	0x2FA44	68	FT-891 DSP-FFT Scope (ZS CAT)	caveCMD: new-verb parser pre-check ("ZS" -> caveB @0x2FE00), hook @0x192da
-0x2FB00	0x2FCA0	416	FT-891 DSP-FFT Scope (ZS CAT)	caveCHUNK: CHUNKCAP spectrum-frame capture, double-buffered -> 0xff6200
+0x2FB00	0x2FCA0	416	FT-891 DSP-FFT Scope (ZS CAT)	caveCHUNK: CHUNKCAP spectrum-frame capture, double-buffered -> 0xff9340
 0x2FD00	0x2FD62	98	FT-891 DSP-FFT Scope (ZS CAT)	caveA: RX-ISR hook body (routes CHUNKCAP / peek / stock), hook @0x2031e. Moved up from 0x2F200 for stacking; bytes unchanged.
 0x2FE00	0x300D6	726	FT-891 DSP-FFT Scope (ZS CAT)	caveB: "ZS" CAT dispatch (ZS1/ZS2/ZS3/ZS7) + shared reply emitter. Moved up from 0x2F300 for stacking; bytes unchanged.

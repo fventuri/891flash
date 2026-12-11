@@ -136,7 +136,7 @@ half-open `[from_hex, to_hex)` TSV format to track non-flash state:
 
 - [`ram_main.tsv`](ram_main.tsv) — unused MAIN RAM claimed by patches (notably
   the scratch window starting at `0xFF8F00` and the DSP-FFT Scope buffers at
-  `0xFF2EA0`–`0xFF2EE8` and `0xFF6000`–`0xFF6408`).
+  `0xFF9100`–`0xFF9138` and `0xFF9140`–`0xFF9548`).
 - [`fram.tsv`](fram.tsv) — unused external FRAM (`MB85RS256A`, 32 KB) claimed by
   patches for persistent settings (currently `0x5600`–`0x560E` for Per-Mode Soft
   Keys).
