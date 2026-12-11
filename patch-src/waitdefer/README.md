@@ -10,7 +10,7 @@ hold-off afterward), then **reappears once the dial settles** — so it still te
 you *"the tuner is catching up, don't key up yet"* before you transmit. Exactly the
 "defer it till the end of scanning" behaviour Mark asked for.
 
-> ✅ **Confirmed working on hardware** by Mark, M5TEA (2026-11-19) on a radio with an
+> **Earlier version tested on hardware** by Mark, M5TEA (2026-11-19) on a radio with an
 > FC-50 ATU: the frequency is no longer covered while scanning a band. In his
 > operating he reported seeing no `WAIT` at all (which suited him) — so whether
 > `WAIT` also *reappears once the dial settles* has not been separately confirmed.
@@ -50,10 +50,9 @@ you scan.
 
 The mod repoints `0x242de` to a cave routine `wait_cave` (`0x2f2e0`) that:
 
-1. detects dial motion itself, by comparing the **raw main-dial counter `0xff23c4`**
-   (the byte the firmware diffs against its own shadow at `0x2c7e8`) to a private
-   shadow at `0xff8f01`. (The firmware's `0xff200d.3` "dial moved" bit was tried
-   first but proved too transient to gate on — it toggles even at rest.)
+1. compares PANEL's VFO encoder (`panel_enc1_raw` at `0xff241f`) to a private
+   shadow at `0xff8f01`. The previous version sampled a 1 ms timer instead,
+   so the hold-off could keep restarting even with the dial stationary.
 2. while the counter is changing: arms a hold-off counter (free RAM `0xff8f00`) to
    **K** and returns without drawing WAIT;
 3. while the counter is steady: counts the hold-off down one per display refresh;
@@ -94,7 +93,7 @@ h8300-linux-gnu-objcopy -O binary wd.elf wd.bin   # == the cave region hex
 
 The patch (`../../patches/ft891_waitdefer.patch.json`):
 - base: official `AH065_M_V0110.bin` (sha256 `ce63d7…`)
-- **result sha256** `f230cf755b309907975c138defb1a569894cfc44bcb0c6f2c397fbea020e4c25`
+- **result sha256** `bfadc16605be19c3c549d0e995cd05124e029ba082c03ee91ed3f0039c55801b`
 - changes only 2 regions: the 8-byte hook at `0x242de` and the 96-byte cave at `0x2f2e0`.
 
 ## Flashing
