@@ -1,3 +1,4 @@
 from_hex	to_hex	size_bytes	patch	notes
 0x0C637	0x60000	342473	FULL CAVE	initial free (0xFF) arena before any patch
 0x0C640	0x0C73E	254	FT-891 Live Supply-Voltage Mod	PANEL-side voltage code-cave routine
+0x10000	0x100C8	200	FT-891 Dual TX Meters (MAIN + PANEL)	reserved (external): PANEL-side dual TX meter bar renderer (hook @0x0024C6) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/dual-tx-meter

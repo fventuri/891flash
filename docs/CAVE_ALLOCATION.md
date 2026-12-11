@@ -144,16 +144,32 @@ half-open `[from_hex, to_hex)` TSV format to track non-flash state:
 When authoring a patch that uses scratch RAM or FRAM, check these ledgers before
 picking addresses and add your claimed ranges alongside your cave entry.
 
-## Current allocations (updated 2026-12-10)
+## Current allocations (updated 2026-12-11)
 
 - **MAIN:** voltmeter `[0x2F130, 0x2F15A)`; QUICK DIAL `[0x2F160, 0x2F2D8)` (several);
   WAIT Defer `[0x2F2E0, 0x2F340)`; Band Up/Down `[0x2F480, 0x2F532)`; IF-SHIFT/WIDTH
   `[0x2F540, 0x2F596)`; Per-Mode Soft Keys `[0x2F600, 0x2F740)`; **DSP-FFT Scope**
   `[0x2F860, 0x300D6)` (stacks — see above).
-- **PANEL:** voltmeter routine `[0x0C640, 0x0C73E)` (254 B). ~334 KB still free above it.
+- **PANEL:** voltmeter routine `[0x0C640, 0x0C73E)` (254 B); external `dual-tx-meter`
+  reserved at `[0x10000, 0x100C8)` (200 B).
 - **DSP:** DSP-FFT Scope cave, record at load `0x1183F000` (grows `AH065_V0205.dat`
   124260 → 127988 B).
 - **MAIN RAM & FRAM:** see [`ram_main.tsv`](ram_main.tsv) and [`fram.tsv`](fram.tsv).
+- **External reservations ([`rwjblue/ft-891-patches`](https://github.com/rwjblue/ft-891-patches)):**
+  high-cave, RAM, and FRAM entries in the ledgers for
+  [`key-bus`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/key-bus),
+  [`menu-favorites`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/menu-favorites),
+  [`softkey-pages`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/softkey-pages),
+  [`dual-tx-meter`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/dual-tx-meter),
+  [`idle-multi`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/idle-multi),
+  [`profiles`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/profiles),
+  [`quick-tune`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/quick-tune), and
+  [`atas-tune`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/atas-tune)
+  ([`band-filters`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/band-filters)
+  is a 2-byte in-place `rts` at `0x00324A` and
+  [`data-wide-default`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/data-wide-default)
+  patches five 1-byte immediates in place at `0x001E75`, `0x0033F9`, `0x004867`,
+  `0x01CCB7`, and `0x01F62D`; neither uses any cave, RAM, or FRAM).
 - A custom boot logo (via `ft891customlogo`) is in-place (panel `0x09AE8`, 184 B) —
   it consumes no cave.
 

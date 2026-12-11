@@ -13,3 +13,11 @@ from_hex	to_hex	size_bytes	patch	notes
 0xFF8F08	0xFF8F09	1	FT-891 Per-Mode Soft Keys	lastclass (0..3, or 0xFF uninitialised)
 0xFF8F0A	0xFF8F0E	4	FT-891 Per-Mode Soft Keys	RAM-init magic 0xA55A (0xFF8F0A-0xFF8F0B), FRAM scratch (0xFF8F0C), active class stash (0xFF8F0D)
 0xFF8F20	0xFF8F2B	11	FT-891 IF-SHIFT/WIDTH preserve	snapshot buffer for active filter record 0xFF207B-0xFF2085
+0xFF9000	0xFF9006	6	FT-891 Customizable Menu & F-LIST Favorites ([F]+[A]/[B]/[C])	reserved (external): RAM cache magic (0xFA55) + 4 B FRAM mirror ('F' + 3 slots) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/menu-favorites
+0xFF9006	0xFF900C	6	FT-891 Two-Dial Idle & Shifted MULTI Knob	reserved (external): RAM cache magic (0x1D1E) + 3 B FRAM mirror ('M' + Dial 1/2) + toast sentinel — https://github.com/rwjblue/ft-891-patches/tree/main/patches/idle-multi
+0xFF900C	0xFF9016	10	FT-891 Soft-Key Paging ([F]+[CLAR])	reserved (external): RAM cache magic ('PG') + 8 B FRAM mirror (active page + Page 0/1 [A,B,C]) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/softkey-pages
+0xFF9016	0xFF9017	1	FT-891 Shared 32-Key Dispatch Bus & [F]-Shift Preview	reserved (external): [F] 2-second hold extension state — https://github.com/rwjblue/ft-891-patches/tree/main/patches/key-bus
+0xFF9017	0xFF9018	1	FT-891 Two-Dial Idle & Shifted MULTI Knob	reserved (external): Dial 2 ownership for the current [F] press — https://github.com/rwjblue/ft-891-patches/tree/main/patches/idle-multi
+0xFF9018	0xFF901F	7	FT-891 Operating Profiles / Mode Presets ([F]+[QMB])	reserved (external): RAM cache magic ('PR') + 4 B picker state + 1 B commit scratch — https://github.com/rwjblue/ft-891-patches/tree/main/patches/profiles
+0xFF9030	0xFF9036	6	FT-891 One-Button 5 W CW Quick Tune Carrier	reserved (external): cold-boot magic + 10 ms timeout counter + carrier/lock flags + VFO dial snapshot — https://github.com/rwjblue/ft-891-patches/tree/main/patches/quick-tune
+0xFF9036	0xFF9040	10	FT-891 Smart ATAS-120A Tuning (Configurable SWR Target & 40m Soft-Landing)	reserved (external): cold-boot magic + SWR target index + toast timer + fine-tune state machine — https://github.com/rwjblue/ft-891-patches/tree/main/patches/atas-tune
