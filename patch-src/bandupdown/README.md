@@ -7,13 +7,14 @@ by feel while driving.
 | Gesture | Action |
 |---------|--------|
 | **tap `[BAND]`** | band **UP** one band (wraps, exactly as CAT `BU`) |
+| **hold `[BAND]` alone (~1 s)** | open stock MODE SELECT while held; release and turn the main dial to choose a mode |
 | **hold `[FAST]` + press `[BAND]`** | band **DOWN** one band (exactly as CAT `BD`) |
 | **`[FAST]` alone** | unchanged — still toggles fast-step |
 | any other key | unchanged |
 
-> ✅ **Confirmed working on hardware** (2026-11-24): tap `[BAND]` steps up, `[FAST]`+
-> `[BAND]` steps down, `[FAST]` alone still toggles fast-step, and the band does not
-> change while transmitting.
+Version 1.1 is simulator-tested only. Hardware checks on 2026-11-24 covered
+quick band changes, FAST and TX inhibition in 1.0, not this revision. In 1.0
+even a two-second hold stepped up on release instead of opening MODE SELECT.
 
 ## What it does (and doesn't) touch
 
@@ -27,44 +28,19 @@ by feel while driving.
 
 ## How it works
 
-The front panel sends key state to the MAIN MCU; after debounce the stable key
-matrix lives at `0xFF2410–2413`. On the FT-891 (mapped and verified live):
+The hook at `0xCE82` runs debounce and edge scan once, then reads BAND (bit 3)
+and FAST (bit 4) from the debounced matrix byte at `0xFF2411`. The matrix
+matters because the scanner doesn't supply a single keycode for a chord.
 
-```
-BAND = 0xFF2477 bit 3      FAST = 0xFF2477 bit 4      chord = 0xFF2477 == 0x18
-```
-
-A simultaneous two-key press is **multi-key**, which the stock scanner reports as a
-flag with *no* keycode — so the chord has to be read from the matrix bytes directly,
-not from the single-key dispatch table.
-
-`process_keys` @ `0xCE82` normally runs `jsr 0xD014` (debounce) → `jsr 0xD0BC`
-(edge/keycode) → a state machine → dispatch. The mod replaces those two `jsr`
-(8 bytes) with a `jmp` to a cave routine (`0x2F480`) that:
-
-1. runs the same two stock scans itself;
-2. runs a small **release-triggered** state machine over `0xFF2477` bit 3 / bit 4:
-   - while `[BAND]` or `[FAST]` is held → **suppress** the stock key handling (so
-     neither the stock band-select-via-dial nor a stray fast-step toggle fires), while
-     remembering whether `[FAST]` was down during the press;
-   - on `[BAND]` **release** → step **DOWN** if `[FAST]` was held during the press,
-     else **UP**;
-   - `[FAST]` used by itself → replay the stock `[FAST]` handler (`0x7004`) on its
-     release, so fast-step still toggles normally;
-3. for any other key → `jmp 0xCE8A`, back into the stock state machine.
-
-Deciding on **release** rather than press makes it robust to the order the two keys
-land in: "hold FAST then press BAND", "BAND then FAST", or a simultaneous squeeze all
-produce DOWN, with no spurious UP and no accidental fast-step toggle.
-
-The band step copies the stock CAT `BU`/`BD` handlers exactly:
-
-```
-jsr 0x2EEB4            ; TX / hardware-ready gate (bne -> skip: never band-switch mid-TX)
-mov.b #1, r0l
-bclr #2, @0xFF2016     ; direction = UP   (bset = DOWN)
-jsr 0xAB9A             ; stock band-stack step + PLL retune + display
-```
+- BAND alone goes through the stock dispatcher at `0xCE8A`. Its 200 five-ms ticks
+  drive MODE SELECT. Once the timer expires, even a late FAST press cannot
+  turn that hold into a band step.
+- For a short, unsuppressed BAND release, skip stock BAND SELECT but leave
+  release cleanup to the dispatcher. Step up via the stock band worker.
+- If FAST overlaps BAND before expiry, remember the chord until BAND comes
+  up, even if FAST comes up first. Step down once. Keeping FAST down allows
+  more BAND taps without toggling fast-step. Only an unpaired FAST release
+  calls the stock FAST handler (`0x7004`).
 
 ## Build / verify
 
@@ -79,7 +55,7 @@ h8300-linux-gnu-objcopy -O binary band_updown.elf band_updown.bin   # == the cav
 
 The patch (`../../patches/ft891_bandupdown.patch.json`):
 - base: official `AH065_M_V0110.bin` (sha256 `ce63d7…`)
-- **result sha256** `a5c60fd8e2f1eef9c6133c3ac54aa46317ae85c6d4899c2ce5b7e4aa54070a5f`
+- **result sha256** `f2faa90639a435171476a80b8ea7029c13d05b4c3abfdff276cd1a873ece827c`
 - changes only 2 regions: the 8-byte hook at `0xCE82` and the 178-byte cave at
   `0x2F480`.
 
