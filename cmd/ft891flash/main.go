@@ -6,14 +6,14 @@
 //
 // Usage:
 //
-//	ft891flash --main  /dev/ttyUSB0 AH065_M_V0110.bin
-//	ft891flash --panel /dev/ttyUSB0 AH065_P_V0101.bin
+//	ft891flash --main --readback /dev/ttyUSB0 AH065_M_V0110.bin
+//	ft891flash --panel --readback /dev/ttyUSB0 AH065_P_V0101.bin
 //	ft891flash --dsp --installed-version 02-05 /dev/ttyUSB0 AH065_V0205.dat
 //	ft891flash --check-versions /dev/ttyUSB0     (normal-mode CAT version check)
 //	ft891flash --main --dry-run /dev/ttyUSB0     (read-only handshake, no write)
 //	ft891flash --list                            (list serial ports)
 //
-// On Windows the port is a COM name, e.g.  ft891flash --main COM5 fw.bin
+// On Windows the port is a COM name, e.g.  ft891flash --main --readback COM5 fw.bin
 //
 // Entry (physical, done before running):
 //
@@ -37,13 +37,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/fventuri/891flash/internal/bootinfo"
 	"go.bug.st/serial"
 )
 
 const (
 	firmwareSize = 0x60000 // 384 KB (same for MAIN and PANEL)
 	blockSize    = 128     // bytes per data block
-	baudSync     = 19200   // boot ROM's fixed initial rate (no negotiation)
 
 	xferCmd = 0x50 // data-transfer command byte (0x496c14)
 	xferAck = 0x06 // data-transfer ACK byte     (0x496c54)
@@ -66,9 +66,6 @@ var programBaud = map[string]int{"main": 57600, "panel": 19200}
 // but we match the official updater anyway.
 const stopBits = serial.TwoStopBits
 
-// Expected model ID bytes in response to 0x20 (ASCII "4C03" = FT-891).
-var modelID = []byte{0x34, 0x43, 0x30, 0x33}
-
 // Step 3: 7-byte model-echo packet  [cmd] [len] ["4C03"] [cksum]
 var packetEchoModel = []byte{0x10, 0x04, 0x34, 0x43, 0x30, 0x33, 0x12}
 
@@ -87,13 +84,16 @@ var packetConfig = map[string][]byte{
 // ---------------------------------------------------------------------------
 
 func openPort(name string, baud int) (serial.Port, error) {
-	mode := &serial.Mode{
-		BaudRate: baud,
-		DataBits: 8,
-		Parity:   serial.NoParity,
-		StopBits: stopBits,
+	mode := lineMode(baud)
+	if baud != dspBaud {
+		mode.InitialStatusBits = &serial.ModemOutputBits{}
 	}
 	return serial.Open(name, mode)
+}
+
+func lineMode(baud int) *serial.Mode {
+	return &serial.Mode{BaudRate: baud, DataBits: 8, Parity: serial.NoParity,
+		StopBits: stopBits}
 }
 
 // isEINTR reports whether err is (or wraps) an "interrupted system call". Go's
@@ -198,124 +198,11 @@ func hexSpace(b []byte) string {
 // Protocol steps (MAIN / PANEL)
 // ---------------------------------------------------------------------------
 
-func step0Sync(portName, target string) (serial.Port, error) {
-	entry := map[string]string{
-		"main":  "rear slide switch LEFT, supply ON (blank display, do NOT press POWER)",
-		"panel": "supply ON while holding [PWR/LOCK]+[BAND]+[FAST] (TX/BUSY LED orange)",
-	}[target]
-	fmt.Printf("  Syncing at %d baud ... ", baudSync)
-	port, err := openPort(portName, baudSync)
-	if err != nil {
-		return nil, err
-	}
-	_ = port.ResetInputBuffer()
-
-	got := false
-	for i := 0; i < 20; i++ {
-		if err := send(port, 0x00); err != nil {
-			port.Close()
-			return nil, err
-		}
-		// Listen ~20 ms for any reply (the Python in_waiting probe).
-		resp, err := recv(port, 1, 20*time.Millisecond)
-		if err != nil {
-			port.Close()
-			return nil, err
-		}
-		if resp != nil {
-			_ = port.ResetInputBuffer()
-			got = true
-			break
-		}
-	}
-	if !got {
-		port.Close()
-		return nil, fmt.Errorf(
-			"no response at 19200 baud. The radio is not in a fresh programming "+
-				"state. Power-cycle it: supply OFF ~10 s, then %s, then retry", entry)
-	}
-
-	time.Sleep(100 * time.Millisecond)
-	if err := send(port, 0x55); err != nil {
-		port.Close()
-		return nil, err
-	}
-	resp, err := recv(port, 1, 1000*time.Millisecond)
-	if err != nil {
-		port.Close()
-		return nil, err
-	}
-	if resp != nil && resp[0] == 0xE6 {
-		fmt.Println("OK (0xE6)")
-		return port, nil
-	}
-	got2 := "timeout"
-	if resp != nil {
-		got2 = fmt.Sprintf("0x%02X", resp[0])
-	}
-	port.Close()
-	return nil, fmt.Errorf(
-		"sync failed at 19200 baud: expected 0xE6, got %s. "+
-			"Power-cycle into a fresh programming state and retry", got2)
-}
-
 // A Renesas reply contains a marker, payload length, payload and checksum.
 func checkReply(resp []byte, marker byte, label string) error {
 	if len(resp) < 3 || resp[0] != marker || int(resp[1]) != len(resp)-3 || checksum(resp) != 0 {
 		return fmt.Errorf("%s: invalid reply header or checksum: %x", label, resp)
 	}
-	return nil
-}
-
-func step1ModelID(port serial.Port) error {
-	time.Sleep(10 * time.Millisecond)
-	if err := send(port, 0x20); err != nil {
-		return err
-	}
-	time.Sleep(2 * time.Millisecond)
-	resp, err := recv(port, 18, 500*time.Millisecond)
-	if err != nil {
-		return err
-	}
-	if resp == nil {
-		return fmt.Errorf("model ID query: timeout")
-	}
-	if err := checkReply(resp, 0x30, "model ID"); err != nil {
-		return err
-	}
-	nchars := int(resp[3])
-	if nchars > len(resp)-5 {
-		return fmt.Errorf("invalid model ID length: %d", nchars)
-	}
-	code := resp[4 : 4+nchars]
-	if len(code) < 4 || !bytesEqual(code[:4], modelID) {
-		return fmt.Errorf("model ID mismatch: device code starts %x, expected %x (full code %q)",
-			code, modelID, string(code))
-	}
-	fmt.Printf("  Device: %s  (FT-891 '4C03' confirmed)\n", string(code))
-	return nil
-}
-
-func step2Readiness(port serial.Port) error {
-	time.Sleep(10 * time.Millisecond)
-	if err := send(port, 0x27); err != nil {
-		return err
-	}
-	time.Sleep(2 * time.Millisecond)
-	resp, err := recv(port, 5, 500*time.Millisecond)
-	if err != nil {
-		return err
-	}
-	if resp == nil {
-		return fmt.Errorf("readiness query: timeout")
-	}
-	if err := checkReply(resp, 0x37, "readiness"); err != nil {
-		return err
-	}
-	if resp[2] != 0x00 || resp[3] != 0x80 {
-		return fmt.Errorf("readiness check failed: %x", resp)
-	}
-	fmt.Println("  Ready")
 	return nil
 }
 
@@ -332,26 +219,24 @@ func sendPacketExpectAck(port serial.Port, packet []byte, context string) error 
 	return nil
 }
 
-func step6BaudSwitch(port serial.Port, portName, target string) (serial.Port, error) {
+func step6BaudSwitch(port serial.Port, target string) error {
+	// Keep the exact handle that passed the inquiries. A path could be
+	// reassigned to another device between Close and Open.
 	pb := programBaud[target]
-	port.Close()
 	time.Sleep(50 * time.Millisecond)
-	newPort, err := openPort(portName, pb)
-	if err != nil {
-		return nil, err
+	if err := port.SetMode(lineMode(pb)); err != nil {
+		return err
 	}
 	time.Sleep(50 * time.Millisecond)
-	if err := send(newPort, 0x06); err != nil {
-		newPort.Close()
-		return nil, err
+	if err := send(port, 0x06); err != nil {
+		return err
 	}
 	time.Sleep(2 * time.Millisecond)
-	if err := expectAck(newPort, "Baud-rate echo", 500*time.Millisecond); err != nil {
-		newPort.Close()
-		return nil, err
+	if err := expectAck(port, "Baud-rate echo", 500*time.Millisecond); err != nil {
+		return err
 	}
 	fmt.Printf("  Now at %d baud\n", pb)
-	return newPort, nil
+	return nil
 }
 
 // REJ09B0413-0200, Table 29.14: up to 9 s for 384 KiB at 25 C.
@@ -388,7 +273,8 @@ func step7Erase(port serial.Port) error {
 	}
 }
 
-func stepPollStatus(port serial.Port, label string) error {
+func (r *mcuReport) stepPollStatus(port serial.Port, label string) error {
+	r.Phase = "status"
 	time.Sleep(10 * time.Millisecond)
 	if err := send(port, 0x4F); err != nil {
 		return err
@@ -404,6 +290,7 @@ func stepPollStatus(port serial.Port, label string) error {
 	if err := checkReply(resp, 0x5f, "status poll "+label); err != nil {
 		return err
 	}
+	r.Status = append(r.Status, statusPoll{State: resp[2], Error: resp[3]})
 	if resp[3] != 0x00 {
 		return fmt.Errorf("status poll %s: error code 0x%02X", label, resp[3])
 	}
@@ -453,7 +340,10 @@ func stepWriteConfirm(port serial.Port) error {
 	return nil
 }
 
-func stepTransfer(port serial.Port, firmware []byte) error {
+func (r *mcuReport) stepTransfer(port serial.Port, firmware []byte) error {
+	r.Phase = "transfer"
+	start := time.Now()
+	defer func() { r.TransferMS = time.Since(start).Milliseconds() }()
 	total := len(firmware) / blockSize
 	fmt.Printf("  Sending %d × %d B blocks:\n", total, blockSize)
 	for i := 0; i < total; i++ {
@@ -483,6 +373,7 @@ func stepTransfer(port serial.Port, firmware []byte) error {
 			}
 			return fmt.Errorf("block %d/%d (addr 0x%05X): no ACK (%s)%s", i+1, total, addr, got, hint)
 		}
+		r.BlockACKs++
 		if (i+1)%256 == 0 || i == total-1 {
 			pct := (i + 1) * 100 / total
 			fmt.Printf("    %3d%%  addr 0x%05X\n", pct, addr+blockSize)
@@ -490,46 +381,35 @@ func stepTransfer(port serial.Port, firmware []byte) error {
 	}
 
 	// End-of-transfer marker: address 0xFFFFFFFF, no data.
+	r.Phase = "end-marker"
 	end := []byte{xferCmd, 0xFF, 0xFF, 0xFF, 0xFF}
 	if err := send(port, append(end, checksum(end))...); err != nil {
 		return err
 	}
-	return expectAck(port, "end-of-transfer", 10*time.Second)
+	if err := expectAck(port, "end-of-transfer", 10*time.Second); err != nil {
+		return err
+	}
+	r.EndACK = true
+	return nil
 }
 
-func stepCompletion(port serial.Port, expected uint32) error {
+func stepCompletion(port serial.Port) (uint32, error) {
 	time.Sleep(10 * time.Millisecond)
 	if err := send(port, 0x4B); err != nil {
-		return err
+		return 0, err
 	}
 	time.Sleep(2 * time.Millisecond)
 	resp, err := recv(port, 7, 500*time.Millisecond)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if resp == nil {
-		return fmt.Errorf("completion poll: timeout")
+		return 0, fmt.Errorf("completion poll: timeout or truncated reply")
 	}
 	if err := checkReply(resp, 0x5b, "User MAT sum check"); err != nil {
-		return err
+		return 0, err
 	}
-	// The 0x4B completion reply packs two 16-bit fields into its 4 payload
-	// bytes: the high half is the final write address >> 8 (0x0600 for a
-	// 0x60000-byte MAIN image), and the low half is the User-MAT checksum =
-	// sum of all programmed bytes mod 0x10000. Only the low half is the
-	// checksum, so compare that; the device never reports the full 32-bit
-	// byte-sum here (confirmed on HW: a good MAIN flash reports 0x0600xxxx,
-	// which exceeds the maximum possible 32-bit byte-sum of the image).
-	field := binary.BigEndian.Uint32(resp[2:6])
-	reportedSum := uint16(field)
-	endAddr := uint32(field>>16) << 8
-	wantSum := uint16(expected)
-	fmt.Printf("  Radio User MAT sum check: reported 0x%04X, expected 0x%04X (end addr 0x%06X)\n",
-		reportedSum, wantSum, endAddr)
-	if reportedSum != wantSum {
-		return fmt.Errorf("User MAT sum mismatch: got 0x%04X, want 0x%04X", reportedSum, wantSum)
-	}
-	return nil
+	return binary.BigEndian.Uint32(resp[2:6]), nil
 }
 
 // checksum is the two's-complement sum-to-zero over body: (-sum) & 0xFF.
@@ -539,18 +419,6 @@ func checksum(body []byte) byte {
 		sum += int(b)
 	}
 	return byte(-sum)
-}
-
-func bytesEqual(a, b []byte) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // ---------------------------------------------------------------------------
@@ -676,41 +544,54 @@ func writeDSP(portName, firmwarePath string, firmware []byte, dryRun bool) error
 // MAIN / PANEL write path
 // ---------------------------------------------------------------------------
 
-func writeFirmware(portName, firmwarePath, target string, firmware []byte, dryRun, readback bool) error {
+func (r *mcuReport) writeFirmware(portName string, firmware []byte) error {
+	target, dryRun := r.Target, r.DryRun
+	if target != "main" && target != "panel" {
+		return fmt.Errorf("expected MAIN or PANEL")
+	}
+	if !dryRun || firmware != nil {
+		if err := validateImage(firmware, target); err != nil {
+			return err
+		}
+	}
+	if !dryRun && !r.Readback {
+		return fmt.Errorf("%s requires --readback; stopped before connecting", strings.ToUpper(target))
+	}
 	modeDesc := map[string]string{"main": "PGM SW mode", "panel": "[BAND]+[FAST] mode"}[target]
 	fmt.Printf("FT-891 %s firmware writer  —  %s\n", strings.ToUpper(target), modeDesc)
 	if dryRun {
-		fmt.Printf("Port: %s   *** DRY RUN: read-only handshake, no erase/write ***\n", portName)
+		fmt.Println("*** DRY RUN: read-only handshake, no erase/write ***")
 	} else {
-		fmt.Printf("Port: %s   Firmware: %s  (%d KB)\n", portName, firmwarePath, len(firmware)/1024)
+		fmt.Printf("Firmware: %d KiB\n", len(firmware)/1024)
 	}
 	fmt.Println()
 
+	r.Phase = "sync"
 	fmt.Println("Step 0: Sync at 19200 baud")
-	port, err := step0Sync(portName, target)
+	port, err := openPort(portName, bootinfo.Baud)
 	if err != nil {
 		return err
 	}
-	port, err = handshakeAndErase(port, target, dryRun, func(p serial.Port) (serial.Port, error) {
-		return step6BaudSwitch(p, portName, target)
-	})
-	if port != nil {
-		defer port.Close()
+	defer port.Close()
+	if err := bootinfo.Sync(port); err != nil {
+		return fmt.Errorf("initial sync: %w", err)
 	}
-	if err != nil || dryRun {
+	r.Baud = bootinfo.Baud
+	if err := r.handshakeAndErase(port); err != nil || dryRun {
 		return err
 	}
 
 	fmt.Println("Step 8a: Status poll #1")
-	if err := stepPollStatus(port, "#1"); err != nil {
+	if err := r.stepPollStatus(port, "#1"); err != nil {
 		return err
 	}
 
 	fmt.Println("Step 8b: Status poll #2")
-	if err := stepPollStatus(port, "#2"); err != nil {
+	if err := r.stepPollStatus(port, "#2"); err != nil {
 		return err
 	}
 
+	r.Phase = "prepare-transfer"
 	fmt.Println("Step 9: Sector write command")
 	if err := stepRedirectable(port, 0x4C, 0xCC, "Sector write"); err != nil {
 		return err
@@ -722,23 +603,24 @@ func writeFirmware(portName, firmwarePath, target string, firmware []byte, dryRu
 	}
 
 	fmt.Println("Step 8c: Status poll #3")
-	if err := stepPollStatus(port, "#3"); err != nil {
+	if err := r.stepPollStatus(port, "#3"); err != nil {
 		return err
 	}
 
+	r.Phase = "prepare-transfer"
 	fmt.Println("Step 11: Write confirmation")
 	if err := stepWriteConfirm(port); err != nil {
 		return err
 	}
 
 	fmt.Println("Step 12: Firmware data transfer")
-	if err := stepTransfer(port, firmware); err != nil {
+	if err := r.stepTransfer(port, firmware); err != nil {
 		return err
 	}
-	fmt.Println("  Transfer complete")
+	fmt.Printf("  ACKs: %d blocks + end marker in %d ms\n", r.BlockACKs, r.TransferMS)
 
 	fmt.Println("Step 13: Completion poll")
-	if err := verifyProgrammed(port, firmware, readback); err != nil {
+	if err := r.verifyProgrammed(port, firmware); err != nil {
 		return err
 	}
 
@@ -747,7 +629,7 @@ func writeFirmware(portName, firmwarePath, target string, firmware []byte, dryRu
 	fmt.Println("Firmware written successfully.")
 	fmt.Println()
 	fmt.Println("Next steps:")
-	fmt.Println("  1. Turn the power supply OFF.")
+	fmt.Println("  1. Turn the power supply OFF and remove DC.")
 	if target == "main" {
 		fmt.Println("  2. Slide the rear PGM switch back to the RIGHT.")
 	}
@@ -755,54 +637,59 @@ func writeFirmware(portName, firmwarePath, target string, firmware []byte, dryRu
 	return nil
 }
 
-// Return the active port for the caller to close, including after the baud
-// switch. Never continue to the programming commands without an erase ACK.
-func handshakeAndErase(port serial.Port, target string, dryRun bool, switchBaud func(serial.Port) (serial.Port, error)) (serial.Port, error) {
-	fmt.Println("Step 1: Model identification")
-	if err := step1ModelID(port); err != nil {
-		return port, err
+// Never continue to programming without a validated geometry and an erase ACK.
+func (r *mcuReport) handshakeAndErase(port serial.Port) error {
+	target := r.Target
+	fmt.Println("Steps 1-2: boot device, unit and flash geometry")
+	info, err := bootinfo.Inspect(port)
+	r.Info = info
+	r.Phase = info.LastInquiry
+	info.Print(os.Stdout)
+	if err != nil {
+		return fmt.Errorf("stopped before erase: %w", err)
 	}
 
-	fmt.Println("Step 2: Readiness query")
-	if err := step2Readiness(port); err != nil {
-		return port, err
-	}
-
-	if dryRun {
+	if r.DryRun {
 		fmt.Println()
 		fmt.Println(strings.Repeat("=", 50))
-		fmt.Println("DRY RUN OK — radio reached programming mode and answered the")
-		fmt.Println("read-only handshake (steps 0-2). No erase or write was sent.")
-		fmt.Println("The flasher and serial timing work against this radio.")
-		fmt.Println()
-		fmt.Println("Power-cycle back to normal use, or re-run without")
-		fmt.Println("--dry-run to perform the real write.")
-		return port, nil
+		fmt.Println("DRY RUN OK — boot inquiries only. No erase or write was sent.")
+		fmt.Println("This does not verify the User MAT sum or flash contents.")
+		return nil
 	}
 
+	r.Phase = "selection"
 	fmt.Println("Step 3: Echo model code")
 	if err := sendPacketExpectAck(port, packetEchoModel, "Echo model"); err != nil {
-		return port, err
+		return err
 	}
 
 	fmt.Println("Step 4: Segment select")
 	if err := sendPacketExpectAck(port, packetSegmentSel, "Segment select"); err != nil {
-		return port, err
+		return err
 	}
 
 	fmt.Println("Step 5: Memory/baud config")
 	if err := sendPacketExpectAck(port, packetConfig[target], "Config"); err != nil {
-		return port, err
+		return err
 	}
 
 	fmt.Printf("Step 6: Switch to %d baud\n", programBaud[target])
-	port, err := switchBaud(port)
+	r.Phase = "baud-switch"
+	err = step6BaudSwitch(port, target)
 	if err != nil {
-		return port, err
+		return err
 	}
 
+	r.Baud = programBaud[target]
+	r.Phase = "erase"
 	fmt.Println("Step 7: Trigger flash erase")
-	return port, step7Erase(port)
+	start := time.Now()
+	r.EraseAttempted = true
+	err = step7Erase(port)
+	r.EraseACK = err == nil
+	r.EraseWaitMS = time.Since(start).Milliseconds()
+	fmt.Printf("  Erase wait: %d ms\n", r.EraseWaitMS)
+	return err
 }
 
 // ---------------------------------------------------------------------------
@@ -816,12 +703,13 @@ func main() {
 		fDSP           = flag.Bool("dsp", false, "Write the DSP firmware (hold [PWR/LOCK]+[F]+[C] at power-on -> \"DSP WRITE MODE\"; firmware is the raw .dat)")
 		fDry           = flag.Bool("dry-run", false, "Check supplied file and handshake; never erase or write")
 		fPreflight     = flag.Bool("preflight", false, "Check a final image without a serial port")
-		fReadback      = flag.Bool("readback", false, "Compare all programmed MAIN/PANEL bytes (experimental)")
+		fReadback      = flag.Bool("readback", false, "Compare all MCU bytes after programming (required for MAIN and PANEL)")
 		fCheckVersions = flag.Bool("check-versions", false, "Query installed MAIN/PANEL/DSP versions over normal-mode CAT and check for downgrade risk")
 		fCatBaud       = flag.Int("cat-baud", 0, "CAT baud rate for --check-versions (0 probes 38400, 19200, 9600, 4800)")
 		fInstalledVer  = flag.String("installed-version", "", "Installed board version VV-RR from Menu 18-01/18-02/18-03 or --check-versions (required for live --dsp writes)")
 		fImageVer      = flag.String("image-version", "", "Target image version VV-RR (optional; defaults to Dec 2022 public version)")
 		expected       string
+		reportPath     = flag.String("report", "", "Save MAIN/PANEL diagnostics to a new local JSON file")
 		fList          = flag.Bool("list", false, "List available serial ports and exit")
 	)
 	flag.Func("expect-sha256", "Trusted BOARD:SHA256 of the final image", func(value string) error {
@@ -858,7 +746,7 @@ func main() {
 		if targets > 1 {
 			fail("at most one of --main, --panel or --dsp may be combined with --check-versions")
 		}
-		if *fDry || *fPreflight || *fReadback || expected != "" || *fInstalledVer != "" || *fImageVer != "" {
+		if *fDry || *fPreflight || *fReadback || expected != "" || *reportPath != "" || *fInstalledVer != "" || *fImageVer != "" {
 			fail("--check-versions cannot be combined with flash/preflight flags")
 		}
 		args := flag.Args()
@@ -879,6 +767,9 @@ func main() {
 		fail("exactly one of --main, --panel or --dsp is required")
 	}
 
+	if *reportPath != "" && (*fPreflight || target == "dsp") {
+		fail("--report requires a MAIN or PANEL handshake or write")
+	}
 	if *fReadback && (*fDry || *fPreflight || target == "dsp") {
 		fail("--readback requires a real MAIN or PANEL write")
 	}
@@ -928,7 +819,8 @@ func main() {
 	if target == "dsp" {
 		err = writeDSP(portName, firmwarePath, firmware, *fDry)
 	} else {
-		err = writeFirmware(portName, firmwarePath, target, firmware, *fDry, *fReadback)
+		report := newReport(target, firmware, *fDry, *fReadback, expected != "")
+		err = report.run(*reportPath, func() error { return report.writeFirmware(portName, firmware) })
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "\nERROR: %v\n", err)
@@ -962,8 +854,8 @@ func usage() {
 	fmt.Fprint(os.Stderr, `ft891flash - write FT-891 MAIN, panel or DSP firmware over serial
 
 Usage:
-  ft891flash --main  PORT firmware.bin
-  ft891flash --panel PORT firmware.bin
+  ft891flash --main --readback PORT firmware.bin
+  ft891flash --panel --readback PORT firmware.bin
   ft891flash --dsp --installed-version 02-05 PORT firmware.dat
   ft891flash --check-versions [--cat-baud BAUD] PORT (normal-mode CAT version check)
   ft891flash --main --dry-run PORT [firmware.bin]    (handshake; check file if supplied)
@@ -981,8 +873,9 @@ the radio until Yaesu Technical Support supplies a matching newer DSP image.
 Passing --installed-version on --main or --panel also blocks board downgrades.
 Use --image-version VV-RR only when flashing a newer DSP .dat from Yaesu Support.
 
+Optional --report NEWFILE saves local JSON diagnostics for MAIN/PANEL attempts.
 Optional --expect-sha256 BOARD:SHA256 pins the final image (main, panel or dsp).
-Experimental --readback compares MAIN/PANEL after writing and checking the sum.
+--readback compares all 384 KiB after writing (required for MAIN and PANEL).
 Not a backup: entering programming state erases flash. No standalone reads.
 Flags must come before the PORT/firmware arguments.
 `)
