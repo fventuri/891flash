@@ -23,8 +23,7 @@ by feel while driving.
   `BU`/`BD` call — behind the stock TX/hardware-ready gate `0x2EEB4`, so it **cannot
   change band while transmitting** and does the full band-stack recall + PLL retune +
   display refresh.
-- Uses one byte of unused RAM (`0xFF8F02`) for state. No Yaesu firmware bytes are
-  copied.
+- Claims one byte of RAM (`0xFF8F02`) for state.
 
 ## How it works
 
@@ -87,15 +86,13 @@ The patch (`../../patches/ft891_bandupdown.patch.json`):
 ## Flashing
 
 MAIN image only. Apply with the `891flash` web app (tick it in the patch list) or
-`ft891patch` on the command line. The tools verify the base SHA-256 first and refuse
-the wrong firmware version.
+`ft891patch` on the command line. Start from the matching stock image.
 
 ### Stacking with the other mods
 
 This patch is **stackable** with the Supply-Voltage, QUICK DIAL Fine Steps, and
 WAIT-defer mods: its in-place edit (`0xCE82`) and cave (`0x2F480–0x2F532`) don't
 overlap any of theirs (all cave allocations are ≤ `0x2F340`). Tick several together
-in the web app, or chain `ft891patch patch` per patch.
+in the web app, or [repeat `-patch` in one CLI invocation](../../docs/CREATING_A_PATCH.md#stacking).
 
-Requested by Indy VK2XB. Contains only the mod author's code — no Yaesu firmware bytes
-are copied. Apply to your own official firmware image.
+Requested by Indy VK2XB. Apply to your own official firmware image.

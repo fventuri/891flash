@@ -52,7 +52,7 @@ jobs:
             cp patches/*.json "$stage/patches/"
             cp patches/README.md "$stage/patches/"
             cp docs/QUICKSTART.md "$stage/README.md"
-            cp docs/CREATING_A_PATCH.md docs/CAVE_ALLOCATION.md docs/cave_main.tsv docs/cave_panel.tsv "$stage/docs/"
+            cp docs/CREATING_A_PATCH.md docs/CAVE_ALLOCATION.md docs/*.tsv "$stage/docs/"
             cp docs/ZS_SCOPE_PROTOCOL.md "$stage/docs/"
             cp examples/ft891_scope.py examples/README.md "$stage/examples/"
             cp LICENSE "$stage/"
@@ -64,7 +64,7 @@ jobs:
           build windows amd64 ".exe"
           build darwin  arm64 ""      # Apple Silicon
 
-          ( cd dist && sha256sum *.zip > SHA256SUMS.txt )
+          ( cd dist && sha256sum -- *.zip > SHA256SUMS.txt )
           echo "--- artifacts ---"; ls -l dist
 
       - name: Upload build artifacts

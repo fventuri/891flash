@@ -60,7 +60,7 @@ h8300-linux-gnu-objcopy -O binary panel.elf panel_volt_full.bin
 
 The patch also flips a few stock bytes to redirect execution into the caves above.
 These are the mod author's own redirect bytes (with `expect` = the original bytes
-they replace, so the patch refuses to apply to the wrong firmware):
+they replace, which checks these locations, not the whole firmware version):
 
 | Image | Offset | Stock → Patched | Meaning |
 |-------|--------|-----------------|---------|

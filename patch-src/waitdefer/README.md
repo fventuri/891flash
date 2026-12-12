@@ -1,33 +1,20 @@
 # FT-891 WAIT Defer (FC-50 scanning)
 
-Stops the **`WAIT`** status message from covering the frequency digits **while you
-turn the main dial**. Requested by Mark, M5TEA (FC-50 ATU + SOTA band-scanning):
-spinning the VFO from one end of a band to the other paints `WAIT` straight over
-the frequency, so you can only see the bottom of the digits.
+The goal is to keep the frequency visible during FC-50 band scanning and
+let `WAIT` reappear when the dial stops. Mark, M5TEA, reported an unobscured
+frequency on hardware (2026-11-19), **not** that the message returned.
 
-With this mod, `WAIT` is **hidden while the dial is moving** (and for a short
-hold-off afterward), then **reappears once the dial settles** — so it still tells
-you *"the tuner is catching up, don't key up yet"* before you transmit. Exactly the
-"defer it till the end of scanning" behaviour Mark asked for.
-
-> ✅ **Confirmed working on hardware** by Mark, M5TEA (2026-11-19) on a radio with an
-> FC-50 ATU: the frequency is no longer covered while scanning a band. In his
-> operating he reported seeing no `WAIT` at all (which suited him) — so whether
-> `WAIT` also *reappears once the dial settles* has not been separately confirmed.
-> With **no FC-50 attached the image is functionally identical to stock** (the
-> routine sits behind the stock ATU gate and never runs). The author has no FC-50, so
-> the hold-off value **K** — how long `WAIT` stays hidden after you stop turning — is
-> still at its untuned default and may want adjusting (see *Tuning K*).
+> [Issue #6](https://github.com/fventuri/891flash/issues/6) reports that the
+> sampled byte is a timer rather than the dial counter. It may keep rearming
+> the hold-off while idle. Do not treat a missing WAIT as a ready indication.
 
 ## What it does (and doesn't) touch
 
 - **Display only.** It replaces just the `WAIT` decision inside the status-overlay
   builder. The ATU control state machine, the WAIT/TX-inhibit flags, and the
   **Hi-SWR** warning are all left exactly as stock.
-- When the dial is **idle**, the `WAIT` overlay behaves **byte-for-byte like stock**
-  (same message, same trigger conditions, same override of the frequency field).
-- When the dial is **moving**, the overlay is suppressed, so the frequency field
-  (pre-filled with spaces by the builder) shows through = frequency stays readable.
+- While the hold-off is active, the frequency field remains visible. Only
+  when it expires can the stock decision show the overlay again.
 
 ## How it works
 
@@ -50,18 +37,15 @@ you scan.
 
 The mod repoints `0x242de` to a cave routine `wait_cave` (`0x2f2e0`) that:
 
-1. detects dial motion itself, by comparing the **raw main-dial counter `0xff23c4`**
-   (the byte the firmware diffs against its own shadow at `0x2c7e8`) to a private
-   shadow at `0xff8f01`. (The firmware's `0xff200d.3` "dial moved" bit was tried
-   first but proved too transient to gate on — it toggles even at rest.)
+1. compares the byte at `0xff23c4` to its shadow in `0xff8f01`. The design
+   assumes changes imply dial movement; that assumption is disputed (above).
 2. while the counter is changing: arms a hold-off counter (free RAM `0xff8f00`) to
    **K** and returns without drawing WAIT;
 3. while the counter is steady: counts the hold-off down one per display refresh;
    until it reaches 0, still suppress; at 0, run the **stock** WAIT decision (reusing
    the stock draw tails at `0x24302` / `0x2430a`).
 
-So continuous dialing keeps re-arming the hold-off (WAIT hidden); a fraction of a
-second after you stop, WAIT returns.
+Changing K cannot fix a counter that continues to change at rest.
 
 Both RAM bytes (`0xff8f00` hold-off, `0xff8f01` dial shadow) are unused by the stock
 firmware (used RAM ends ~`0xff8e37`; the stack grows down from `0xffc000`).
@@ -100,13 +84,12 @@ The patch (`../../patches/ft891_waitdefer.patch.json`):
 ## Flashing
 
 Apply with the `891flash` web app (tick it in the patch list) or `ft891patch` on the
-command line. The tools verify the base SHA-256 first and refuse the wrong firmware.
+command line. Start from the matching stock image.
 
 ### Stacking with the other mods
 
 This patch is **stackable** with the Supply-Voltage and QUICK DIAL Fine Steps mods:
 its in-place edit (`0x242de`) and cave (`0x2f2e0–0x2f340`) don't overlap any of
-theirs. Tick several together in the web app, or chain `ft891patch patch` per patch.
+theirs. Tick several together in the web app, or [repeat `-patch` in one CLI invocation](../../docs/CREATING_A_PATCH.md#stacking).
 
-Requested by M5TEA. Contains only the mod author's code — no Yaesu firmware bytes are
-copied. Apply to your own official firmware image.
+Requested by M5TEA. Apply to your own official firmware image.

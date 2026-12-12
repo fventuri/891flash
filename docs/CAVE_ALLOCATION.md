@@ -31,20 +31,15 @@ A firmware patch touches two *kinds* of bytes:
   detours and redirect vectors wired to the new code, version bytes, the power-on
   logo bitmap, etc. (offset *below* the cave start).
 
-> **Two patches are stackable (compatible) iff none of their written byte ranges
-> overlap — cave allocations *or* in-place edits.**
+**Different caves are necessary for independent cave writes, not sufficient
+for compatibility.** Two routines can occupy separate gaps but redirect the
+same instruction, use the same scratch byte or change the same assumption.
 
-In practice the in-place edits are tiny and land on distinct, mod-specific spots,
-so the binding constraint is the cave: **two patches that both add code/data are
-compatible iff they occupy different regions of the cave.** That's what these
-ledgers track — so when you author a new patch you can pick a free gap nobody else
-uses, instead of colliding at flash time.
-
-This bookkeeping is the *design-time* half. The *apply-time* half is enforced
-automatically by the tools when applying patches: each region may carry
-an `expect` field (the original bytes it overwrites), and stacking two patches whose
-regions overlap throws a collision error. The ledger is how you avoid that overlap
-in the first place; the `expect`/collision check is the seatbelt if you don't.
+Check **both** in-place edits and cave writes. Apply the full set together
+so the tools can compare ranges, byte preconditions and declared dependencies
+[on each board](CREATING_A_PATCH.md#stacking). Then check [RAM and FRAM](#shared-scratch-ram-and-fram)
+and test the combination. A successful file build says nothing about RF or
+other runtime behavior.
 
 ---
 
@@ -60,7 +55,7 @@ from_hex   to_hex   size_bytes   patch   notes
   the entry occupies, `to` is **one past the last** (`to` itself is *not* occupied);
   `size_bytes = to − from`. This mirrors the region math in `patch.js`
   (`[off, off+len)`), so one entry butts against the next when `prev.to == next.from`.
-- `patch` — the patch's `name` (matches the `name` field in its `.patch.json`), or
+- `patch` — a descriptive label (not a dependency ID or guaranteed JSON name), or
   the special all-caps **`FULL CAVE`** for the arena-bounds reference row.
 - Only **cave allocations** are listed (offset ≥ the cave start). In-place edits are
   *not* in these files — they don't consume the shared arena. (E.g. a custom boot
@@ -77,10 +72,12 @@ row is a claim against it; the un-claimed gaps are where a new patch can go.
    big enough for your routine/table.
 3. Place your cave region there; add a row `from  to  size  <patch name>  <note>`.
    Keep rows sorted by `from_hex`.
-4. Add matching `expect` bytes to the patch's regions so it stays stackable in any
-   order (see the flasher notes).
+4. Check region preconditions, dependencies and shared state for the
+   combinations you intend to support. Record the results.
 
 ### Finding free gaps
+
+Run from this directory with Python 3. Change the filename for PANEL.
 
 ```python
 # free cave gaps for one target, from its TSV
@@ -100,17 +97,12 @@ if cur<hi: print(f'free [0x{cur:05X}, 0x{hi:05X}) ({hi-cur} B)')
 
 ## Large features live high in the cave
 
-Most patches are small and cluster in the low cave just above `0x2F12E`. A large
-feature should claim a span **above** them so it stacks freely:
-
-- **FT-891 DSP-FFT Scope (ZS CAT)** is a five-cave feature occupying `[0x2F860, 0x300D6)`
-  (MAIN) — entirely above the highest small-patch cave (Per-Mode Soft Keys, ends `0x2F740`). It
-  therefore **stacks** with QUICK DIAL, WAIT Defer, Band Up/Down, IF-SHIFT/WIDTH preserve,
-  Per-Mode Soft Keys, and the voltmeter (verified with the apply-time collision check). Its `caveA`/`caveB`
-  were originally placed at `0x2F200`/`0x2F300` and overlapped the small patches; they were
-  **moved up** (to `0x2FD00`/`0x2FE00`, bytes unchanged) specifically to make the scope
-  stackable. The relocated MAIN image is a mechanical move of the hardware-verified logic —
-  a flash-test is recommended before relying on it. The DSP target is unaffected.
+The scope patch illustrates why placement matters. Its five MAIN caves
+span `[0x2F860, 0x300D6)`. Two initially overlapped smaller patches;
+moving them to `0x2FD00` and `0x2FE00` removed those file collisions. See
+also the [reported runtime conflict](https://github.com/fventuri/891flash/issues/7).
+Check the whole ledger before using a high address: other projects reserve
+space here too.
 
 ## The DSP image (`.dat`)
 
@@ -121,11 +113,12 @@ address `0x1183F000`) and the file **grows**. The patch format handles this with
 target (see [`CREATING_A_PATCH.md`](CREATING_A_PATCH.md)):
 
 - the new boot-table **length + checksum** header bytes (offsets `0x00`/`0x04`) are carried
-  as ordinary regions, so the tools need no DSP-checksum logic and ship no Yaesu bytes;
+  as ordinary regions, so the author must compute them, not the patch tool;
 - the appended cave is a single region at `offset == base_size`.
 
 Only one DSP patch exists today (the scope's `dsp` target), so there is no DSP cave ledger;
-if a second DSP mod appears, give it a distinct load address and add a `cave_dsp.tsv`.
+a second load address alone would not resolve overlapping header or append
+writes. Compose and validate the boot table as a whole.
 
 ## Shared scratch RAM and FRAM
 
@@ -134,45 +127,20 @@ patches can still corrupt each other at runtime if they claim the same scratch
 RAM bytes or external SPI FRAM addresses. Two companion ledgers use the same
 half-open `[from_hex, to_hex)` TSV format to track non-flash state:
 
-- [`ram_main.tsv`](ram_main.tsv) — unused MAIN RAM claimed by patches (notably
+- [`ram_main.tsv`](ram_main.tsv) — MAIN RAM claimed by patches (notably
   the scratch window starting at `0xFF8F00` and the DSP-FFT Scope buffers at
   `0xFF2EA0`–`0xFF2EE8` and `0xFF6000`–`0xFF6408`).
-- [`fram.tsv`](fram.tsv) — unused external FRAM (`MB85RS256A`, 32 KB) claimed by
+- [`fram.tsv`](fram.tsv) — external FRAM (`MB85RS256A`, 32 KB) claimed by
   patches for persistent settings (currently `0x5600`–`0x560E` for Per-Mode Soft
   Keys).
 
 When authoring a patch that uses scratch RAM or FRAM, check these ledgers before
 picking addresses and add your claimed ranges alongside your cave entry.
 
-## Current allocations (updated 2026-12-11)
+## Current allocations
 
-- **MAIN:** voltmeter `[0x2F130, 0x2F15A)`; QUICK DIAL `[0x2F160, 0x2F2D8)` (several);
-  WAIT Defer `[0x2F2E0, 0x2F340)`; Band Up/Down `[0x2F480, 0x2F532)`; IF-SHIFT/WIDTH
-  `[0x2F540, 0x2F596)`; Per-Mode Soft Keys `[0x2F600, 0x2F740)`; **DSP-FFT Scope**
-  `[0x2F860, 0x300D6)` (stacks — see above).
-- **PANEL:** voltmeter routine `[0x0C640, 0x0C73E)` (254 B); external `dual-tx-meter`
-  reserved at `[0x10000, 0x100C8)` (200 B).
-- **DSP:** DSP-FFT Scope cave, record at load `0x1183F000` (grows `AH065_V0205.dat`
-  124260 → 127988 B).
-- **MAIN RAM & FRAM:** see [`ram_main.tsv`](ram_main.tsv) and [`fram.tsv`](fram.tsv).
-- **External reservations ([`rwjblue/ft-891-patches`](https://github.com/rwjblue/ft-891-patches)):**
-  high-cave, RAM, and FRAM entries in the ledgers for
-  [`key-bus`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/key-bus),
-  [`menu-favorites`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/menu-favorites),
-  [`softkey-pages`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/softkey-pages),
-  [`dual-tx-meter`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/dual-tx-meter),
-  [`idle-multi`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/idle-multi),
-  [`profiles`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/profiles),
-  [`quick-tune`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/quick-tune), and
-  [`atas-tune`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/atas-tune)
-  ([`band-filters`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/band-filters)
-  is a 2-byte in-place `rts` at `0x00324A` and
-  [`data-wide-default`](https://github.com/rwjblue/ft-891-patches/tree/main/patches/data-wide-default)
-  patches five 1-byte immediates in place at `0x001E75`, `0x0033F9`, `0x004867`,
-  `0x01CCB7`, and `0x01F62D`; neither uses any cave, RAM, or FRAM).
-- A custom boot logo (via `ft891customlogo`) is in-place (panel `0x09AE8`, 184 B) —
-  it consumes no cave.
-
-See also: [`CREATING_A_PATCH.md`](CREATING_A_PATCH.md) (the patch format and the
-`expect`/collision rules the tools enforce) and the per-patch source under
-`../patch-src/`.
+Use the ledgers directly: [MAIN flash](cave_main.tsv), [PANEL flash](cave_panel.tsv),
+[MAIN RAM](ram_main.tsv) and [external FRAM](fram.tsv). They include reservations
+for [external patches](https://github.com/rwjblue/ft-891-patches/tree/main/patches),
+not necessarily bundled JSON. Check the actual patch versions, too: the ledgers
+may lag a new change and can't prove that stock firmware leaves a range unused.
