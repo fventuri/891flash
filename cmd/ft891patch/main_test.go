@@ -2,8 +2,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -130,5 +133,133 @@ func mustWrite(t *testing.T, path string, b []byte) {
 	t.Helper()
 	if err := os.WriteFile(path, b, 0644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func writeTestPatch(t *testing.T, path string, pf PatchFile) {
+	t.Helper()
+	buf, err := json.MarshalIndent(pf, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, path, buf)
+}
+
+func makeFlatTarget(base []byte, off int, data []byte) Target {
+	return Target{
+		BaseName:   "base.bin",
+		BaseSize:   len(base),
+		BaseSHA256: sha256hex(base),
+		Regions: []Region{
+			{
+				Offset: "0x" + strings.TrimLeft(hex.EncodeToString([]byte{byte(off >> 16), byte(off >> 8), byte(off)}), "0"),
+				Expect: hex.EncodeToString(base[off : off+len(data)]),
+				Hex:    hex.EncodeToString(data),
+			},
+		},
+	}
+}
+
+func TestPatchIDDerivation(t *testing.T) {
+	cases := []struct {
+		id   string
+		path string
+		want string
+	}{
+		{"key-bus", "/tmp/anything.json", "key-bus"},
+		{"Key_Bus", "/tmp/anything.json", "key-bus"},
+		{"", "/tmp/ft891_bandupdown.patch.json", "bandupdown"},
+		{"", "/tmp/ft891_ifshift_preserve.patch.json", "ifshift-preserve"},
+		{"", "/tmp/ft891-key-bus.patch.json", "key-bus"},
+		{"", "/tmp/custom_mod.json", "custom-mod"},
+	}
+	for _, tc := range cases {
+		got := patchID(&PatchFile{ID: tc.id}, tc.path)
+		if got != tc.want {
+			t.Errorf("patchID(%q, %q) = %q, want %q", tc.id, tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestRequiresAndConflicts(t *testing.T) {
+	dir := t.TempDir()
+	base := bytes.Repeat([]byte{0xFF}, imageSize)
+	base[0x10] = 0xAA
+	basePath := filepath.Join(dir, "base.bin")
+	mustWrite(t, basePath, base)
+
+	busPath := filepath.Join(dir, "ft891_key_bus.patch.json")
+	writeTestPatch(t, busPath, PatchFile{
+		Name:    "Key Bus",
+		Version: "0.1",
+		Targets: map[string]Target{"main": makeFlatTarget(base, 0x2F100, []byte{0x54, 0x70})},
+	})
+
+	favPath := filepath.Join(dir, "menu_favorites.patch.json")
+	writeTestPatch(t, favPath, PatchFile{
+		ID:       "menu-favorites",
+		Name:     "Menu Favorites",
+		Version:  "0.2",
+		Requires: []string{"key-bus"},
+		Targets:  map[string]Target{"main": makeFlatTarget(base, 0x2F200, []byte{0x01, 0x02})},
+	})
+
+	altPath := filepath.Join(dir, "alt_favorites.patch.json")
+	writeTestPatch(t, altPath, PatchFile{
+		ID:        "alt-favorites",
+		Name:      "Alt Favorites",
+		Version:   "0.1",
+		Requires:  []string{"key-bus"},
+		Conflicts: []string{"menu-favorites"},
+		Targets:   map[string]Target{"main": makeFlatTarget(base, 0x2F300, []byte{0x03, 0x04})},
+	})
+
+	// Missing required patch fails before writing output.
+	outMissing := filepath.Join(dir, "out_missing.bin")
+	err := cmdPatch([]string{"-in", basePath, "-patch", favPath, "-out", outMissing})
+	if err == nil || !strings.Contains(err.Error(), `requires patch "key-bus"`) {
+		t.Fatalf("expected missing-requires error, got %v", err)
+	}
+	if _, statErr := os.Stat(outMissing); !os.IsNotExist(statErr) {
+		t.Fatalf("output file should not be written when dependency check fails")
+	}
+
+	// Satisfied requires succeeds in EITHER flag order (using filename-derived ID for key-bus).
+	for i, order := range [][]string{{busPath, favPath}, {favPath, busPath}} {
+		outPath := filepath.Join(dir, "out_ok_"+string(rune('a'+i))+".bin")
+		args := []string{"-in", basePath, "-patch", order[0], "-patch", order[1], "-out", outPath}
+		if err := cmdPatch(args); err != nil {
+			t.Fatalf("order %d failed: %v", i, err)
+		}
+		got, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got[0x2F100] != 0x54 || got[0x2F200] != 0x01 {
+			t.Fatalf("order %d did not apply both patches", i)
+		}
+	}
+
+	// One-sided conflicts declaration still rejects stacking in either order.
+	for _, order := range [][]string{{busPath, favPath, altPath}, {busPath, altPath, favPath}} {
+		outConflict := filepath.Join(dir, "out_conflict.bin")
+		args := []string{"-in", basePath, "-patch", order[0], "-patch", order[1], "-patch", order[2], "-out", outConflict}
+		err := cmdPatch(args)
+		if err == nil || !strings.Contains(err.Error(), "conflicts with") {
+			t.Fatalf("expected conflict error, got %v", err)
+		}
+	}
+
+	// Non-target patch (panel-only) is skipped cleanly when patching main.
+	panelOnlyPath := filepath.Join(dir, "panel_only.patch.json")
+	writeTestPatch(t, panelOnlyPath, PatchFile{
+		ID:       "panel-mod",
+		Name:     "Panel Mod",
+		Requires: []string{"panel-base"},
+		Targets:  map[string]Target{"panel": makeFlatTarget(base, 0x10000, []byte{0x99})},
+	})
+	outSkip := filepath.Join(dir, "out_skip.bin")
+	if err := cmdPatch([]string{"-in", basePath, "-patch", busPath, "-patch", panelOnlyPath, "-out", outSkip}); err != nil {
+		t.Fatalf("non-target patch should be skipped cleanly: %v", err)
 	}
 }
