@@ -1,7 +1,7 @@
 # FT-891 DSP-FFT Scope — the `ZS` CAT command
 
 A reference for client authors (e.g. [891app](https://github.com/)/`ft891app`): how to read a
-live ~24 kHz spectrum out of an FT-891 over CAT, how the data is laid out, and how the FFT
+live ±24 kHz spectrum out of an FT-891 over CAT, how the data is laid out, and how the FFT
 frequency axis relates to the dial frequency (including **why it is reversed** and how it
 differs by mode).
 
@@ -13,16 +13,18 @@ its two functions `scope_set()` / `scope_read_raw()` are the entire wire protoco
 > 3rd-IF (the ~24 kHz stream the DSP already works in), so its span is fixed at **±24 kHz**
 > about the dial — it is not a wideband bandscope and does not tune the radio.
 
+> **Before use:** Check the [reported stock CAT RAM overlap](https://github.com/fventuri/891flash/issues/7). Reading a spectrum does not establish that the buffers are safe.
+
 > **Installing:** this patch has both a MAIN and a **DSP (`.dat`) target** — the first patch
 > to touch the DSP — so you must apply/flash it with a build of **`891flash` / `ft891patch`
-> that supports DSP (`.dat`) patches** (this release or newer). Older builds predate DSP-patch
+> that supports DSP (`.dat`) patches** (v1.1.0 or newer). Older builds predate DSP-patch
 > support and will error on the DSP target. Also set the radio's **CAT RATE to 38400** (§1).
 
 ---
 
 ## 1. Transport
 
-- Same serial port and framing as every other FT-891 CAT command: **38400 baud, 8N1**, on
+- The reference client uses pySerial defaults (**8N1**) at **38400 baud** on
   the Enhanced/CAT USB port (CP210x). Set the radio's menu **CAT RATE to 38400** — its highest
   setting. The scope's frame rate scales directly with the serial speed, so a slower CAT rate
   just makes the panadapter sluggish; 38400 is required for the ~5–6 frames/s ceiling below.
@@ -162,7 +164,7 @@ applies `K` puts the dial marker exactly where the radio is tuned.
 
 Every mode shares the **same** 24 kHz 3rd IF, the same 1024-pt FFT, and the same inverted
 axis above. They differ **only** in `K` — where the **dial frequency** falls inside the fixed
-24 kHz window — because each mode's DSP demodulator inserts its carrier/BFO at a different spot:
+±24 kHz window — because each mode's DSP demodulator inserts its carrier/BFO at a different spot:
 
 | Mode(s) | CAT `MD` digit | `K` (Hz) | Why |
 |---------|----------------|----------|-----|

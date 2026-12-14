@@ -1,9 +1,15 @@
 # Creating a patch
 
 A patch is a small JSON file that the tools apply to **your own** official FT-891
-firmware. It contains only the mod author's own bytes plus SHA-256 fingerprints of
-the firmware it targets — **never any Yaesu firmware**. This guide covers the
-format, how to author one, and how to keep it stackable with other patches.
+firmware. It describes replacements, offsets and hashes, and can include
+short original-byte checks (`expect`). Generating a diff does **not** make
+it safe to publish. Keep images and image-derived output private; review
+permissions and every field before sharing anything. Run the examples with
+the tools on PATH in a private working directory, never in the source tree.
+
+The examples are schematic JSON with comments. Actual files must be valid
+JSON. Check the tool version: the dependency rules below describe current
+source, not the v1.1.0 binaries.
 
 ## The patch format
 
@@ -12,7 +18,7 @@ format, how to author one, and how to keep it stackable with other patches.
   "id": "something-mod",            // optional stable slug (defaults to normalized filename stem)
   "name": "FT-891 Something Mod",
   "version": "1.0",
-  "note": "What it does; that it carries no Yaesu firmware.",
+  "note": "What it does and how it was tested.",
   "requires": ["shared-bus"],       // optional patch IDs that must also be applied to this target
   "conflicts": ["other-mod"],       // optional patch IDs mutually exclusive with this patch
   "targets": {
@@ -64,26 +70,32 @@ The DSP board is a TI boot-table `.dat`, not a fixed flat image, so a `dat` targ
 
 - It may **grow** the file — the new boot-table **length** and **checksum** header bytes
   (offsets `0x00` and `0x04`) are captured as ordinary regions, so the tools need no
-  DSP-checksum math and still ship no Yaesu firmware.
+  DSP-checksum math. The patch author must build a valid boot table.
 - Bytes appended past the original end live in a single region at **`offset == base_size`**
   (it carries no `expect`, since there is nothing in the base there). `result_size` records
   the patched length.
 - In practice a DSP mod is a new boot record (the "cave", a fixed load address) plus a few
   in-place redirect bytes — see `../patch-src/scope/` for a worked example. Because the
-  append region has no `expect`, `dat` patches are **single-patch** (not stackable); apply
-  one to a clean stock `.dat`.
+  append region has no `expect`, apply the scope DSP target to clean stock,
+  not on top of another DSP modification. Its MAIN target is separate.
 
 Build a `dat` patch exactly like a flat one — `ft891patch make` auto-detects `.dat`
 (or pass `-format dat`) and writes the `format`/`result_size` fields for you.
 
-### Safety the tools enforce
+### What the tools check
 
-- **`base_sha256`** — a patch is only applied to firmware whose hash matches, so it
-  can't be applied to the wrong version.
-- **`result_sha256`** (optional) — when a single patch declares it, the tools verify
-  the whole image afterward. Omit it for patches meant purely for stacking.
-- **`expect`** — verified against the current bytes before writing.
-- **Collision** — when stacking, two regions that overlap are rejected.
+- **Target selection.** With no `-target`, the CLI chooses the board by the
+  decoded input hash and **first patch**. Other patches lacking that board
+  are skipped. The browser uses the selected board; `-target` also bypasses
+  automatic selection. Neither is a substitute for checking your inputs.
+- **`base_sha256` and `expect`.** For each applicable patch the tools compare
+  the current image to its base hash. A mismatch requires every region to
+  have matching `expect` bytes. A supplied `expect` is checked even on a hash
+  match. Local byte matches do not establish the identity of the whole image.
+- **`result_sha256`** is optional. The CLI checks it when given one `-patch`;
+  the browser checks it when one selected patch applies to that board.
+  A standalone result hash is **not** a checksum of a combined stack.
+- **Collisions.** Overlapping writes in the same invocation are rejected.
 - **`requires` / `conflicts`** (optional) — when stacking, every ID in `requires` must
   be present among the patches targeting that board, and any pair where either patch
   lists the other in `conflicts` is rejected before writing. A patch's ID is its
@@ -95,8 +107,9 @@ Build a `dat` patch exactly like a flat one — `ft891patch make` auto-detects `
 
 ### The easy path: diff two images with `ft891patch make`
 
-If you already have a modified image (built however you like), let the tool compute
-the regions — it records `expect` automatically, so the patch is stackable:
+For MAIN and PANEL, compare **decoded BIN files** (unlike `patch`,
+`make` does not decode SFL wrappers). For DSP, use the two DAT files.
+The tool computes the changed regions. It records original bytes in `expect` where available:
 
 ```sh
 ft891patch make -base AH065_M_V0110.bin -mod AH065_M_V0110_mymod.bin \
@@ -104,8 +117,9 @@ ft891patch make -base AH065_M_V0110.bin -mod AH065_M_V0110_mymod.bin \
 ```
 
 Run it again with a different `-label`/`-mod` to add another board to the same
-patch file. Then delete `result_sha256` from the JSON if you want the patch to be
-freely stackable (it's only meaningful for a lone patch).
+patch file. Reusing a label replaces that target. Back up the JSON first:
+an unreadable or malformed existing patch can be replaced rather than merged.
+Keep the standalone result hash; the stack path doesn't require its removal.
 
 ### Boot logos: `ft891customlogo`
 
@@ -132,12 +146,11 @@ ft891customlogo patch  --png logo.png --out mylogo.patch.json --name "My Call"
 
 ## Stacking
 
-Two patches can be applied together when **no region of one overlaps a region of
-the other** — for additive patches that means using different cave space. Give
-every region an `expect` (both `ft891patch make` and `ft891customlogo` do this) so
-a patch can be applied in any order: a patch whose `base_sha256` still matches the
-running image is verified normally; once the image is already modified, `expect`
-is what confirms each region still lands on the bytes it was built against.
+Use one invocation per board. Put a patch matching the stock image first.
+Repeat `-patch` in application order; `requires` checks presence, not order,
+and never downloads dependencies. Check that every later region has `expect`
+if its base hash won't match the running image. Even with separate caves, check for shared hooks, RAM and FRAM.
+Test the behavior of the whole stack.
 
 Apply a stack:
 
@@ -146,15 +159,16 @@ Apply a stack:
 ft891patch patch -in AH065_M_V0110.bin -patch a.patch.json -patch b.patch.json -out out.bin
 ```
 
-or tick multiple patches in the `891flash` web app. Overlapping or wrong-firmware
-patches fail loudly before anything is flashed.
+Or select the whole set in the web app. **Dry run skips patch application.**
+To inspect a stack without a radio, prepare a local file with `ft891patch`.
 
 ## Checklist before publishing
 
-- [ ] The patch carries **no Yaesu firmware** — only your bytes, offsets, and hashes.
-- [ ] `base_sha256` matches the official image; `base_size` is `393216`.
-- [ ] Every region has `expect` (for stackability).
+- [ ] Review rights and contents, including `expect`, names, notes and images. Never share a firmware image or an unreviewed generated diff.
+- [ ] `base_sha256` and `base_size` match the actual input (393,216 bytes for a flat image; use the actual file length for DSP).
+- [ ] Check preconditions on overwritten bytes and document any missing `expect` (e.g. an appended DSP record).
 - [ ] Any cave, scratch RAM, or FRAM use is recorded in the ledgers (`cave_main.tsv`, `cave_panel.tsv`, `ram_main.tsv`, `fram.tsv`) and doesn't overlap an existing entry.
 - [ ] Source for any new code is included under `patch-src/<name>/` with a way to
       rebuild and verify it matches the JSON (see the voltmeter's `verify.sh`).
-- [ ] Applying it to your own firmware produces a radio that works as intended.
+- [ ] Add the catalog row in `patches/README.md` and run `go test ./...` from the source root.
+- [ ] Document the exact combinations tested. Separate file checks, simulator observations and physical results.

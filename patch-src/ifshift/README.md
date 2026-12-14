@@ -73,15 +73,13 @@ The patch (`../../patches/ft891_ifshift_preserve.patch.json`):
 ## Flashing
 
 MAIN image only. Apply with the `891flash` web app (tick it in the patch list) or
-`ft891patch` on the command line. The tools verify the base SHA-256 first and refuse
-the wrong firmware version.
+`ft891patch` on the command line. Start from the matching stock image.
 
 ### Stacking with the other mods
 
 This patch is **stackable** with the Supply-Voltage, QUICK DIAL Fine Steps, WAIT-defer,
 Band Up/Down and Per-Mode Soft Keys mods: its in-place edits (`0x3202`, `0x323c`) and
 cave (`0x2F540–0x2F596`) don't overlap any of theirs. Tick several together in the web
-app, or chain `ft891patch patch` per patch.
+app, or [repeat `-patch` in one CLI invocation](../../docs/CREATING_A_PATCH.md#stacking).
 
-Requested by Peter HB9PJT. Contains only the mod author's code — no Yaesu firmware
-bytes are copied. Apply to your own official firmware image.
+Requested by Peter HB9PJT. Apply to your own official firmware image.

@@ -8,9 +8,9 @@ macOS, Linux, and the Raspberry Pi.
 > assistance of an AI coding tool and reviewed by the author. Read the code before
 > you run it, and understand that flashing firmware carries risk (see below).
 
-> **No Yaesu firmware is included here.** These tools operate on the official
-> firmware **you download from Yaesu** and keep on your own machine. The repo and
-> every release contain only original code and patch metadata.
+> **Bring your own official firmware.** No complete update is included.
+> Keep downloads, decoded and modified images, and any private diffs local.
+> [Preparing a file](docs/QUICKSTART.md) and writing a radio are separate operations.
 
 ---
 
@@ -20,7 +20,7 @@ macOS, Linux, and the Raspberry Pi.
 |------|--------------|
 | **`891flash`** | A browser-based flasher. Run it and it serves a local web app (WebSerial) that walks you through decode → patch → flash for the MAIN, PANEL, and DSP boards. Bundled patches load automatically. |
 | **`ft891flash`** | A headless command-line flasher (no browser needed) — ideal for a Raspberry Pi. |
-| **`ft891patch`** | Applies a JSON firmware patch to your own `.bin` or `.SFL`, verifying SHA-256 before and after. |
+| **`ft891patch`** | Decodes `.SFL`, creates patches and applies them locally to `.bin`, `.SFL` or DSP `.dat` files. No serial port. |
 | **`ft891customlogo`** | Turns a 92×16 PNG into a boot-logo patch (or splices it directly) — no firmware needed to generate the patch. |
 
 Plus the **patches** themselves (JSON), their **source code**, and docs on the
@@ -28,21 +28,17 @@ patch format and how to write your own.
 
 ## Quick start (from a release)
 
-1. Download the zip for your OS/arch from [Releases](https://github.com/fventuri/891flash/releases) and extract it.
-2. Get the official FT-891 firmware from Yaesu and unzip it into a folder (it
-   contains files like `AH065_M_V0110.SFL`, `AH065_P_V0101.SFL`).
-3. Run **`891flash`** (double-click, or `./891flash` in a terminal). Your browser
-   opens the flasher.
-4. In the app: point step 2 at your Yaesu firmware folder. The **bundled patches
-   are already listed** in step 4 — tick any you want (e.g. the voltmeter). Pick
-   the serial port, follow the on-screen power-on instructions, and flash.
-
-See [`docs/QUICKSTART.md`](docs/QUICKSTART.md) for the full walk-through, including
-the headless command-line path (`ft891patch` + `ft891flash`) for a Raspberry Pi.
-
-> **Requirements.** The browser flasher needs Chrome/Edge or Firefox 151+ (WebSerial).
-> The USB adapter is the radio's CAT (Enhanced) port — a Silicon Labs CP210x.
-> ⚠️ Flashing firmware can render a radio inoperable. Use at your own risk.
+- **Radio owners:** [Verify a release and try the browser UI](docs/QUICKSTART.md)
+   with the radio disconnected. Keep the bundled `patches/` directory next to
+   `891flash`. The app runs on localhost; serial access needs a browser with
+   Web Serial support, such as desktop Chrome or Edge.
+- **Command line:** The [headless walkthrough](docs/QUICKSTART.md#option-b--command-line)
+   separates file preparation (`ft891patch`) from the read-only handshake and
+   actual write (`ft891flash`). Flashing can leave a radio inoperable.
+- **Radio mods:** Check the [catalog](patches/README.md) for all boards
+   it needs and known issues. For the scope client see [examples](examples/README.md).
+- **Patch authors:** Start with [the format and verification rules](docs/CREATING_A_PATCH.md),
+   then check [flash, RAM and settings allocations](docs/CAVE_ALLOCATION.md).
 
 ## Build from source
 
@@ -51,8 +47,8 @@ One Go module, four commands. Requires Go 1.21+.
 ```sh
 git clone https://github.com/fventuri/891flash
 cd 891flash
-go build ./...                       # builds all four tools
-go build -o 891flash ./cmd/891flash  # just the browser flasher
+go build -o dist/ ./cmd/...           # write all four executables
+./dist/891flash -patches ./patches    # launch from the repo root
 ```
 
 Cross-compile (no cgo needed):
@@ -70,7 +66,8 @@ see [`.github/workflows/release.yml`](.github/workflows/release.yml).
 
 The Go commands above work without mise. If you use
 [mise](https://mise.jdx.dev/), it can install the pinned Go version and run
-the same checks as release CI:
+the same Go checks as release CI. `go test ./...` also checks the patch
+catalog against the bundled JSON:
 
 ```sh
 mise install
@@ -102,24 +99,13 @@ To use the H8 tools separately, run `mise -E h8 install` and
 cmd/
   891flash/        browser flasher launcher (embeds the web app under web/)
   ft891flash/      headless CLI flasher
-  ft891patch/      apply a JSON patch to a .bin/.SFL
+  ft891patch/      decode, make or apply patches, including DSP .dat
   ft891customlogo/ generate a boot-logo patch from a PNG
 patches/           the available patches (JSON) — see patches/README.md
 patch-src/         source code for each patch, with build + verify steps
 examples/          reference client code (e.g. a DSP-FFT scope panadapter)
 docs/              patch format, how to create a patch, cave-space bookkeeping
 ```
-
-## Patches
-
-Each patch is a small JSON file containing **only the mod author's own bytes**
-(new code plus the offsets that redirect to it) and SHA-256 fingerprints of the
-official firmware it targets — never any Yaesu firmware. It's applied to your own
-image, and the tools refuse to apply it to the wrong firmware version.
-
-Independent patches can be **stacked** (applied together). See
-[`patches/README.md`](patches/README.md) for the catalog and
-[`docs/CREATING_A_PATCH.md`](docs/CREATING_A_PATCH.md) to write your own.
 
 ## License
 

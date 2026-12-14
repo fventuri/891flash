@@ -6,8 +6,10 @@ three options (50/100/500 kHz) to six ascending ones — **1 / 5 / 10 / 50 / 100
 500 kHz** — with full CAT `EX1401` read/write parity across the new range. MAIN
 image only; the panel firmware is untouched.
 
-The value order is chosen so value 2 = 10 kHz = the stock factory-default byte, so
-the power-on/reset default becomes **10 kHz** with no defaults-table edit.
+The stock factory-default value 2 now selects **10 kHz**. That is not a
+guarantee about resetting an existing selection. [Issue #8](https://github.com/fventuri/891flash/issues/8)
+reports that resetting from 100 or 500 kHz can leave the high bit set and
+produce an out-of-range index.
 
 Everything here is the mod author's own code. It compiles to the five small
 code-cave routines distributed in `../../patches/ft891_quickdial_fine.patch.json`
@@ -74,8 +76,8 @@ h8300-linux-gnu-objcopy -O binary qd_step6.elf qd_step6.bin
 
 The patch also flips a few stock bytes to redirect execution into the caves above
 and to widen the menu's 2-bit value field to 3 bits. These are the mod author's
-own redirect bytes (with `expect` = the original bytes they replace, so the patch
-refuses to apply to the wrong firmware):
+own redirect bytes (`expect` checks the original bytes at each site, not the
+identity of the entire image):
 
 | Offset | Stock → Patched | Meaning |
 |--------|-----------------|---------|
