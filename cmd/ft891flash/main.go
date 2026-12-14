@@ -512,10 +512,21 @@ func stepCompletion(port serial.Port, expected uint32) error {
 	if err := checkReply(resp, 0x5b, "User MAT sum check"); err != nil {
 		return err
 	}
-	reported := binary.BigEndian.Uint32(resp[2:6])
-	fmt.Printf("  Radio User MAT sum check: reported 0x%08X, expected 0x%08X\n", reported, expected)
-	if reported != expected {
-		return fmt.Errorf("User MAT sum mismatch: got 0x%08X, want 0x%08X", reported, expected)
+	// The 0x4B completion reply packs two 16-bit fields into its 4 payload
+	// bytes: the high half is the final write address >> 8 (0x0600 for a
+	// 0x60000-byte MAIN image), and the low half is the User-MAT checksum =
+	// sum of all programmed bytes mod 0x10000. Only the low half is the
+	// checksum, so compare that; the device never reports the full 32-bit
+	// byte-sum here (confirmed on HW: a good MAIN flash reports 0x0600xxxx,
+	// which exceeds the maximum possible 32-bit byte-sum of the image).
+	field := binary.BigEndian.Uint32(resp[2:6])
+	reportedSum := uint16(field)
+	endAddr := uint32(field>>16) << 8
+	wantSum := uint16(expected)
+	fmt.Printf("  Radio User MAT sum check: reported 0x%04X, expected 0x%04X (end addr 0x%06X)\n",
+		reportedSum, wantSum, endAddr)
+	if reportedSum != wantSum {
+		return fmt.Errorf("User MAT sum mismatch: got 0x%04X, want 0x%04X", reportedSum, wantSum)
 	}
 	return nil
 }

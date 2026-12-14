@@ -79,7 +79,9 @@ func (p *readbackPort) Write(req []byte) (int, error) {
 		}
 		p.sumChecked = true
 		b := []byte{0x5b, 4, 0, 0, 0, 0}
-		binary.BigEndian.PutUint32(b[2:], byteSum(p.data))
+		// High half = end address >> 8, low half = User-MAT checksum.
+			binary.BigEndian.PutUint16(b[2:], uint16(len(p.data)>>8))
+			binary.BigEndian.PutUint16(b[4:], uint16(byteSum(p.data)))
 		if p.fault == "sum" {
 			b[5]++
 		}

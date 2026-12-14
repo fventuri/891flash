@@ -32,7 +32,7 @@ func (*testPort) Drain() error                       { return nil }
 func reply(body ...byte) []byte { return append(body, checksum(body)) }
 
 func TestCompletion(t *testing.T) {
-	const want = 0x01234567
+	const want = 0x01234567 // only the low 16 bits (0x4567) are the checksum
 	good := reply(0x5b, 4, 1, 0x23, 0x45, 0x67)
 	bad := bytes.Clone(good)
 	bad[6]++
@@ -45,6 +45,10 @@ func TestCompletion(t *testing.T) {
 		{"marker", reply(0x5a, 4, 1, 0x23, 0x45, 0x67), false},
 		{"length", reply(0x5b, 3, 1, 0x23, 0x45, 0x67), false},
 		{"checksum", bad, false}, {"sum", reply(0x5b, 4, 1, 0x23, 0x45, 0x68), false},
+		// High half is the end-address (>>8), not part of the checksum: a
+		// good MAIN flash reports 0x0600 there. Low half must still match.
+		{"addr-high", reply(0x5b, 4, 0x06, 0x00, 0x45, 0x67), true},
+		{"addr-high wrong sum", reply(0x5b, 4, 0x06, 0x00, 0x45, 0x66), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := portWith(tc.packet)

@@ -258,9 +258,18 @@ async function completion(t, ui, expected) {
   const r = await t.readExactly(7, 500);
   if (!r) throw new Error('completion poll: timeout');
   checkReply(r, 0x5b, 'User MAT sum check');
-  const reported = new DataView(r.buffer, r.byteOffset, r.byteLength).getUint32(2);
-  const detail = `reported 0x${reported.toString(16)}, expected 0x${expected.toString(16)}`;
-  if (reported !== expected) throw new Error('User MAT sum mismatch: ' + detail);
+  // The 0x4B reply packs two 16-bit fields: the high half is the final write
+  // address >> 8 (0x0600 for a 0x60000-byte MAIN image), the low half is the
+  // User-MAT checksum = sum of all programmed bytes mod 0x10000. Only the low
+  // half is the checksum; the device never reports the full 32-bit byte-sum.
+  const field = new DataView(r.buffer, r.byteOffset, r.byteLength).getUint32(2);
+  const reportedSum = field & 0xffff;
+  const endAddr = (field >>> 16) << 8;
+  const wantSum = expected & 0xffff;
+  const detail = `reported 0x${reportedSum.toString(16).padStart(4, '0')}, ` +
+    `expected 0x${wantSum.toString(16).padStart(4, '0')} ` +
+    `(end addr 0x${endAddr.toString(16).padStart(6, '0')})`;
+  if (reportedSum !== wantSum) throw new Error('User MAT sum mismatch: ' + detail);
   ui.log('  Radio User MAT sum check: ' + detail, 'ok');
 }
 
