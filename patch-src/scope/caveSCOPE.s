@@ -1,5 +1,6 @@
 	.h8300sx
 	.text
+	.include "ram.inc"
 # ============================================================================
 # CAVE SCOPE: cooperative [FF][B0] poll sender. Load @0x2F860.
 # Hooked at 0x1ef56 (replaces `jsr @0x1f05c`): we call the displaced 0x1f05c first,
@@ -20,29 +21,29 @@
 # Because the scheduler runs just before us and sends a queued meter poll on a free gate,
 # the ~20Hz meter still gets the gate between our (fast-recycling) scope polls.
 #
-# RAM: SCOPEARM 0xff2eba(4B)  CHUNKPEND 0xff2eb1  CHUNKST 0xff2eb2  (stock) timeout 0xff2e81
+# RAM: SCOPEARM(4B)  CHUNKPEND  CHUNKST  (stock) timeout 0xff2e81
 # ============================================================================
 	jsr	@0x1f05c:24          ; displaced original call (also the stock reply watchdog)
-	mov.l	@0xff2eba:32,er0     ; SCOPEARM
+	mov.l	@SCOPEARM:32,er0     ; SCOPEARM
 	mov.l	#0x5a42b0c0,er1
 	cmp.l	er1,er0
 	bne	.scoff:16            ; SCOPE off
-	mov.b	@0xff2eb1:32,r0l     ; CHUNKPEND
+	mov.b	@CHUNKPEND:32,r0l     ; CHUNKPEND
 	beq	.chkfire             ; 0 -> no scope poll outstanding
 	btst	#5,@0xff202c:32      ; CHUNKPEND=1: still pending?
 	bne	.sret:16             ; .5 set -> our poll in flight -> wait
 	# CHUNKPEND=1 but .5 clear -> 0x1f05c timed our poll out (miss). Clear + fall to fire.
 	sub.b	r0l,r0l
-	mov.b	r0l,@0xff2eb1:32     ; CHUNKPEND = 0
-	mov.b	r0l,@0xff2eb2:32     ; CHUNKST = 0
+	mov.b	r0l,@CHUNKPEND:32     ; CHUNKPEND = 0
+	mov.b	r0l,@CHUNKST:32     ; CHUNKST = 0
 .chkfire:
 	btst	#5,@0xff202c:32      ; gate busy (meter poll in flight)?
 	bne	.sret:16             ; yes -> wait (meter undisturbed)
 	# gate idle -> fire a scope poll
 	sub.b	r0l,r0l
-	mov.b	r0l,@0xff2eb2:32     ; CHUNKST = 0 (fresh A5 5A sync)
+	mov.b	r0l,@CHUNKST:32     ; CHUNKST = 0 (fresh A5 5A sync)
 	mov.b	#1,r0l
-	mov.b	r0l,@0xff2eb1:32     ; CHUNKPEND = 1 (route reply to CHUNKCAP)
+	mov.b	r0l,@CHUNKPEND:32     ; CHUNKPEND = 1 (route reply to CHUNKCAP)
 	mov.b	#0xff,r0l
 	bsr	.ssend:16            ; [FF]
 	mov.b	#0xb0,r0l
@@ -54,11 +55,11 @@
 	bset	#5,@0xff202c:32      ; gate = reply pending
 	rts
 .scoff:
-	mov.b	@0xff2eb1:32,r0l     ; SCOPE off: clean up a stuck outstanding poll
+	mov.b	@CHUNKPEND:32,r0l     ; SCOPE off: clean up a stuck outstanding poll
 	beq	.sret
 	sub.b	r0l,r0l
-	mov.b	r0l,@0xff2eb1:32     ; CHUNKPEND = 0
-	mov.b	r0l,@0xff2eb2:32     ; CHUNKST = 0
+	mov.b	r0l,@CHUNKPEND:32     ; CHUNKPEND = 0
+	mov.b	r0l,@CHUNKST:32     ; CHUNKST = 0
 	bclr	#5,@0xff202c:32      ; free poll gate
 	bclr	#4,@0xff202c:32
 	bclr	#3,@0xff202c:32
