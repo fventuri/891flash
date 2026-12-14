@@ -57,8 +57,12 @@ redirects. Requires:
 
 ## Prepare files offline
 
-> Review [issue #7](https://github.com/fventuri/891flash/issues/7) before use:
-> the scope buffers may overlap active stock CAT RAM.
+> ✅ The scope's MAIN RAM was relocated clear of stock CAT RAM
+> ([issue #7](https://github.com/fventuri/891flash/issues/7), fixed): all buffers now live
+> at `0xFF9100–0xFF9548` (see [`ram.inc`](ram.inc) / [ledger](../../docs/ram_main.tsv)), so
+> `AI1;`, long CAT commands and `E8;` clone dumps no longer corrupt the scope.
+> **HW-confirmed 2026-12-14**: `SCOPEARM` survives `AI1;`+parameter changes and the scope
+> keeps producing frames.
 
 With `ft891patch` on PATH, set `FW` to a private folder containing your
 **decoded** MAIN and official DSP inputs, and `OUT` to another private
