@@ -12,9 +12,11 @@ by feel while driving.
 | **`[FAST]` alone** | unchanged — still toggles fast-step |
 | any other key | unchanged |
 
-Version 1.1 is simulator-tested only. Hardware checks on 2026-11-24 covered
-quick band changes, FAST and TX inhibition in 1.0, not this revision. In 1.0
-even a two-second hold stepped up on release instead of opening MODE SELECT.
+> ✅ **Confirmed working on hardware** (2026-12-14, FT-891 MAIN `V0110` + this
+> revision): holding `[BAND]` opens MODE SELECT, a tap steps up, `[FAST]`+`[BAND]`
+> steps down, `[FAST]` alone still toggles fast-step, and repeated taps step up each
+> time with no stray fast-step. (In 1.0 even a two-second hold stepped up on release
+> instead of opening MODE SELECT — fixed in 1.1.)
 
 ## What it does (and doesn't) touch
 

@@ -1,7 +1,7 @@
 {
   "name": "FT-891 Band Up/Down (one-press [BAND]/[FAST]+[BAND])",
   "version": "1.1",
-  "note": "Tap [BAND] to step up, or hold [FAST] and tap [BAND] to step down. Hold [BAND] alone for stock MODE SELECT, then turn the main dial. A chord before the stock hold threshold wins in either key order. FAST alone still toggles fast-step. Both directions use the stock TX/hardware-ready gate. Simulator tested; hardware retest pending. Source: patch-src/bandupdown/band_updown.s.",
+  "note": "Tap [BAND] to step up, or hold [FAST] and tap [BAND] to step down. Hold [BAND] alone for stock MODE SELECT, then turn the main dial. A chord before the stock hold threshold wins in either key order. FAST alone still toggles fast-step. Both directions use the stock TX/hardware-ready gate. Confirmed working on hardware 2026-12-14 (MODE SELECT on hold, tap=up, FAST+BAND=down, FAST-alone=fast-step, repeated taps). Source: patch-src/bandupdown/band_updown.s.",
   "targets": {
     "main": {
       "base_name": "AH065_M_V0110.bin",
