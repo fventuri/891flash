@@ -10,7 +10,7 @@ lists two files needs both boards; applying it to one does not update the other.
 
 | File | Stock inputs | Change and limitations |
 | --- | --- | --- |
-| `ft891_bandupdown.patch.json` | `AH065_M_V0110.bin` | Tap BAND for the next band or hold FAST and press BAND for the previous one. The direction is selected on release. |
+| `ft891_bandupdown.patch.json` | `AH065_M_V0110.bin` | Tap BAND for the next band, hold FAST and press BAND for the previous one, or hold BAND alone for MODE SELECT. The direction is selected on release. |
 | `ft891_ifshift_preserve.patch.json` | `AH065_M_V0110.bin` | Retain IF SHIFT and WIDTH across band recall, including CAT band changes. This is **not** a change to how filters are recalled on mode changes. |
 | `ft891_modekeys.patch.json` | `AH065_M_V0110.bin` | Store separate A/B/C assignments for SSB, CW, DATA/RTTY and FM/AM. The first run seeds the four sets from the current assignments. Uses persistent settings space. |
 | `ft891_quickdial_fine.patch.json` | `AH065_M_V0110.bin` | Add 1, 5 and 10 kHz choices to QUICK DIAL (14-01) alongside 50, 100 and 500 kHz. See [the reset report](https://github.com/fventuri/891flash/issues/8) before use. |

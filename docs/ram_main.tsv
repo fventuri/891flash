@@ -9,7 +9,7 @@ from_hex	to_hex	size_bytes	patch	notes
 0xFF6400	0xFF6401	1	FT-891 DSP-FFT Scope (ZS CAT)	FRONT_FC latched frame counter (tear guard)
 0xFF6404	0xFF6408	4	FT-891 DSP-FFT Scope (ZS CAT)	MASK32 18-bit chunk completion bitmask
 0xFF8F00	0xFF8F02	2	FT-891 WAIT Defer (FC-50 scanning)	hold-off counter (0xFF8F00) and dial-counter shadow (0xFF8F01)
-0xFF8F02	0xFF8F03	1	FT-891 Band Up/Down	release-triggered button state flags
+0xFF8F02	0xFF8F03	1	FT-891 Band Up/Down	FAST/chord phase (0 stock, 1 FAST, 2 chord, 0x10 spent FAST)
 0xFF8F08	0xFF8F09	1	FT-891 Per-Mode Soft Keys	lastclass (0..3, or 0xFF uninitialised)
 0xFF8F0A	0xFF8F0E	4	FT-891 Per-Mode Soft Keys	RAM-init magic 0xA55A (0xFF8F0A-0xFF8F0B), FRAM scratch (0xFF8F0C), active class stash (0xFF8F0D)
 0xFF8F20	0xFF8F2B	11	FT-891 IF-SHIFT/WIDTH preserve	snapshot buffer for active filter record 0xFF207B-0xFF2085
