@@ -3,6 +3,7 @@ from_hex	to_hex	size_bytes	patch	notes
 0xFF8F02	0xFF8F03	1	FT-891 Band Up/Down	FAST/chord phase (0 stock, 1 FAST, 2 chord, 0x10 spent FAST)
 0xFF8F08	0xFF8F09	1	FT-891 Per-Mode Soft Keys	lastclass (0..3, or 0xFF uninitialised)
 0xFF8F0A	0xFF8F0E	4	FT-891 Per-Mode Soft Keys	RAM-init magic 0xA55A (0xFF8F0A-0xFF8F0B), FRAM scratch (0xFF8F0C), active class stash (0xFF8F0D)
+0xFF8F10	0xFF8F13	3	FT-891 Per-Mode Soft Keys	shadow of the live [A]/[B]/[C] bytes as last loaded or saved for the current class (v1.1)
 0xFF8F20	0xFF8F2B	11	FT-891 IF-SHIFT/WIDTH preserve	snapshot buffer for active filter record 0xFF207B-0xFF2085
 0xFF9000	0xFF9006	6	FT-891 Customizable Menu & F-LIST Favorites ([F]+[A]/[B]/[C])	reserved (external): RAM cache magic (0xFA55) + 4 B FRAM mirror ('F' + 3 slots) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/menu-favorites
 0xFF9006	0xFF900C	6	FT-891 Two-Dial Idle & Shifted MULTI Knob	reserved (external): RAM cache magic (0x1D1E) + 3 B FRAM mirror ('M' + Dial 1/2) + toast sentinel — https://github.com/rwjblue/ft-891-patches/tree/main/patches/idle-multi
