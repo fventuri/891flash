@@ -10,8 +10,13 @@
 #   '2' ZS2 AAAAAAAA LL   -> read LL bytes of H8S RAM @addr directly (no DSP) -- reads SPECRAM
 #                            (the spectrum back buffer) + status (FRAMECNT etc.)
 #   '3' ZS3 VV            -> arm/disarm scope: VV!=0 writes SCOPEARM(4B)=0x5A42B0C0 (magic,
-#                            cold-RAM safe), VV==0 writes 0 ; echoes VV back
-#   '7' ZS7              -> SCOPE READ: one-shot RAW 520 B front-buffer frame (see .scoperead)
+#                            cold-RAM safe), VV==0 writes 0 ; echoes VV back. Also resets the
+#                            transfer window to full (WSTART=0, WCOUNT=512) on every arm.
+#   '4' ZS4 SSS CCC      -> set transfer window: WSTART=start bin, WCOUNT=count (3 hex each,
+#                            clamped start<=511/count 1..512/start+count<=512); echoes clamped
+#                            start,count (see .scopewin). Next ZS7 streams WCOUNT bins @WSTART.
+#   '7' ZS7              -> SCOPE READ: one-shot RAW (WCOUNT+8) B front-buffer frame; default
+#                            window = full 512 bins = 520 B (see .scoperead)
 # Hex replies: "ZS" <hex bytes> ";" via the shared .emit formatter (reads CAPCNT /
 # CAPBUF). RAM reads are local + fast + collision-free (no DSP round-trip).
 # ============================================================================
@@ -20,6 +25,8 @@
 	beq	.ramread:16
 	cmp.b	#0x33,r0l            ; '3'
 	beq	.scopectl:16
+	cmp.b	#0x34,r0l            ; '4' = SET TRANSFER WINDOW (ZS4 SSS CCC)
+	beq	.scopewin:16
 	cmp.b	#0x37,r0l            ; '7' = SCOPE READ (one-shot RAW frame, no hex)
 	beq	.scoperead:16
 	; else fall through to sub-command '1' = DSP peek
@@ -232,6 +239,9 @@
 	mov.l	er2,@MASK32:32     ; MASK32 = 0        (fresh frame accumulator)
 	mov.w	r2,@COMPLETE:32      ; COMPLETE=0, FRAMECNT=0
 	mov.b	r2l,@CHUNKST:32     ; CHUNKST = 0 (fresh A5 5A sync)
+	mov.w	r2,@WSTART:32       ; window start = 0 (er2 still 0 here)
+	mov.w	#0x200,r2
+	mov.w	r2,@WCOUNT:32       ; window count = 512 (full frame; reset on every arm)
 	mov.l	#0x5a42b0c0,er2
 	mov.l	er2,@SCOPEARM:32     ; ARM: SCOPEARM = magic
 	bra	.scopedone
@@ -290,8 +300,11 @@
 	mov.b	#0xff,r0l            ; [4] = COMPLETE: front buffer only ever holds whole frames
 	mov.b	r0l,@er1             ; [4]
 	inc.l	#1,er1
-	mov.l	#FRONT,er2        ; er2 = FRONT buffer src (stable snapshot, no tear/incomplete)
-	mov.w	#512,r4              ; count (Phase B: 512-bin spectrum)
+	mov.l	#FRONT,er2        ; er2 = FRONT buffer base (stable snapshot, no tear/incomplete)
+	mov.w	@WSTART:32,r0        ; window start bin (default 0; set by ZS4, reset to 0 on arm)
+	extu.l	er0
+	add.l	er0,er2              ; er2 = FRONT + start
+	mov.w	@WCOUNT:32,r4        ; r4 = window count (default 512; set by ZS4)
 	sub.w	r5,r5               ; r5 = sum16 = 0
 .srcp:
 	mov.b	@er2,r0l
@@ -310,6 +323,90 @@
 	inc.l	#1,er1
 	mov.b	r5l,r0l
 	mov.b	r0l,@er1             ; sum16 lo
-	mov.w	#520,r0
-	mov.w	r0,@0xff2ec4:32      ; length = 520 (5 hdr + 512 data + FC + sum16)
+	mov.w	@WCOUNT:32,r0
+	add.w	#8,r0                ; length = 5 hdr + COUNT data + FC + 2 sum = COUNT+8
+	mov.w	r0,@0xff2ec4:32      ; (default COUNT=512 -> 520, byte-identical to pre-window)
 	jmp	@0x19384:24
+# ===================== ZS4: set transfer window =====================
+# ZS4 <SSS> <CCC> ;  (SSS = start bin, CCC = count, each 3 hex). Stores a clamped
+# WSTART/WCOUNT so the next ZS7 streams COUNT bins from FRONT+START. Clamp: start 0..511,
+# count 1..512, start+count<=512 (count trimmed). Echoes "ZS"<start:4hex><count:4hex>";".
+# A narrower window = fewer CAT bytes = higher frame rate + less contention with AI updates,
+# and lets a client pull just the span it wants (bounded by the roofing-filter passband).
+.scopewin:
+	mov.l	#0xff81cb,er5        ; args right after "ZS4"
+	sub.w	r2,r2                ; start accumulator
+	mov.b	#3,r4l
+.wps:
+	mov.b	@er5,r0l
+	add.b	#0xd0,r0l
+	cmp.b	#0x0a,r0l
+	bcs	.wpsd
+	add.b	#0xf9,r0l
+.wpsd:
+	and.b	#0x0f,r0l
+	extu.w	r0
+	shll.w	#2,r2
+	shll.w	#2,r2                ; start <<= 4
+	or.w	r0,r2                ; start |= nibble
+	inc.l	#1,er5
+	dec.b	r4l
+	bne	.wps
+	sub.w	r3,r3                ; count accumulator
+	mov.b	#3,r4l
+.wpc:
+	mov.b	@er5,r0l
+	add.b	#0xd0,r0l
+	cmp.b	#0x0a,r0l
+	bcs	.wpcd
+	add.b	#0xf9,r0l
+.wpcd:
+	and.b	#0x0f,r0l
+	extu.w	r0
+	shll.w	#2,r3
+	shll.w	#2,r3                ; count <<= 4
+	or.w	r0,r3                ; count |= nibble
+	inc.l	#1,er5
+	dec.b	r4l
+	bne	.wpc
+	; clamp start to 0..511
+	cmp.w	#512,r2
+	bcs	.wstok               ; start < 512 -> ok
+	mov.w	#511,r2
+.wstok:
+	; clamp count to 1..512
+	mov.w	r3,r3
+	bne	.wctnz
+	mov.w	#1,r3                ; count 0 -> 1
+.wctnz:
+	cmp.w	#512,r3
+	bls	.wctok               ; count <= 512 -> ok
+	mov.w	#512,r3
+.wctok:
+	; if start+count > 512 -> count = 512 - start
+	mov.w	r2,r0
+	add.w	r3,r0
+	cmp.w	#512,r0
+	bls	.wstore
+	mov.w	#512,r0
+	sub.w	r2,r0
+	mov.w	r0,r3
+.wstore:
+	mov.w	r2,@WSTART:32
+	mov.w	r3,@WCOUNT:32
+	; echo clamped start/count as 4 bytes -> "ZS"<8 hex>";"
+	mov.l	#CAPBUF,er1
+	mov.b	r2h,r0l
+	mov.b	r0l,@er1
+	inc.l	#1,er1
+	mov.b	r2l,r0l
+	mov.b	r0l,@er1
+	inc.l	#1,er1
+	mov.b	r3h,r0l
+	mov.b	r0l,@er1
+	inc.l	#1,er1
+	mov.b	r3l,r0l
+	mov.b	r0l,@er1
+	mov.b	#4,r0l
+	mov.b	r0l,@CAPCNT:32
+	bra	.emit:16

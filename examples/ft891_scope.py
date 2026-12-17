@@ -10,7 +10,8 @@ functions scope_set() / scope_read_raw() below.  Everything else here is only dr
 so this is a good starting point if you want to write your own client in any language.
 
   ZS3 01 / ZS3 00   arm / disarm the scope                 (scope_set)
-  ZS7              one-shot RAW 520-byte spectrum frame     (scope_read_raw)
+  ZS7              one-shot RAW spectrum frame (count+8 B)  (scope_read_raw)
+  ZS4 SSS CCC      (optional) set transfer window           (scope_set_window)
 
 A background thread arms the scope and polls ZS7 (~5-6 complete 512-bin frames/s), handing
 the newest frame to a Kivy UI that draws a filled spectrum (top) with a frequency axis
@@ -84,17 +85,45 @@ def scope_set(ser, on, retries=6):
     return False
 
 
-def scope_read_raw(ser, timeout=1.2):
-    """Read one spectrum frame with CAT verb ZS7.  Unlike ordinary CAT replies the answer
-    is RAW BINARY (not hex/ASCII), 520 bytes when the scope is armed:
+def scope_set_window(ser, start, count, retries=6):
+    """Set the ZS7 transfer window with CAT verb ZS4 (optional; see ZS_SCOPE_PROTOCOL.md 3.1).
+    The next ZS7; then streams `count` bins starting at bin `start` instead of all 512 -- a
+    narrower window gives a much higher frame rate (e.g. 16 bins ~= 113 fps vs ~7 fps full).
+    Command is 'ZS4' + 3 hex start + 3 hex count + ';'; the radio clamps the values
+    (start<=511, count 1..512, start+count<=512) and echoes the clamped pair, each 4 hex.
+    Returns the (start, count) actually in effect, or None if no valid echo was seen.
+    NOTE: every arm (ZS3 01) resets the window to full (0, 512); set the window after arming."""
+    for _ in range(retries):
+        ser.reset_input_buffer()
+        ser.write(("ZS4%03X%03X;" % (start & 0xFFF, count & 0xFFF)).encode()); ser.flush()
+        buf = b""; t0 = time.time()
+        while b";" not in buf and time.time() - t0 < 1.5:
+            c = ser.read(1)
+            if c: buf += c
+        s = buf.decode("latin1", "replace").strip()
+        if s.startswith("ZS") and s.endswith(";"):
+            try:
+                b = bytes.fromhex(s[2:-1])
+                if len(b) == 4:
+                    return (b[0] << 8 | b[1], b[2] << 8 | b[3])
+            except ValueError:
+                pass
+    return None
 
-        [A5][5A][00][FRAMECNT][MASK][512 log-mag bytes][FRAMECNT][sum16_hi][sum16_lo]
+
+def scope_read_raw(ser, timeout=1.2, count=512):
+    """Read one spectrum frame with CAT verb ZS7.  Unlike ordinary CAT replies the answer
+    is RAW BINARY (not hex/ASCII), count+8 bytes when the scope is armed (520 for the full
+    512-bin default):
+
+        [A5][5A][00][FRAMECNT][MASK][count log-mag bytes][FRAMECNT][sum16_hi][sum16_lo]
 
     [A5][5A] is the sync preamble; the status byte is 0x00 = ok, 0xEE = scope is OFF.
     MASK == 0xFF means the frame is complete; FRAMECNT is sent twice (a tear guard -- the
-    two must match), and sum16 = (sum of the 512 data bytes) & 0xFFFF.  Each of the 512
-    data bytes is a log-magnitude count (~0.376 dB per count; relative, not absolute dBm);
-    bin 0..511 spans -24..+24 kHz around the dial with the carrier near bin 256.
+    two must match), and sum16 = (sum of the count data bytes) & 0xFFFF.  Each data byte is
+    a log-magnitude count (~0.376 dB per count; relative, not absolute dBm); the full 512
+    bins span -24..+24 kHz around the dial with the carrier near bin 256.  `count` must match
+    the window you set with scope_set_window() (default 512 = the full frame; reset on arm).
 
     Returns a dict: ok/off/err plus data/framecnt/mask/tear/complete/sum_ok/rx_sum/calc_sum.
     ok is True only when the frame is complete AND not torn AND the checksum matches."""
@@ -122,7 +151,7 @@ def scope_read_raw(ser, timeout=1.2):
         return {"ok": False, "off": True, "err": "SCOPE is OFF (send ZS3 01 to arm)"}
     if status != 0x00:
         return {"ok": False, "err": "bad status 0x%02x" % status}
-    need = 1 + 1 + 512 + 1 + 2                         # fc, mask, data, fc, sum16
+    need = 1 + 1 + count + 1 + 2                       # fc, mask, data, fc, sum16
     buf = b""
     while len(buf) < need and time.time() - t0 < timeout:
         c = ser.read(need - len(buf))
@@ -130,8 +159,8 @@ def scope_read_raw(ser, timeout=1.2):
             buf += c
     if len(buf) < need:
         return {"ok": False, "err": "short frame (%d/%d B)" % (len(buf), need)}
-    fc0 = buf[0]; mask = buf[1]; data = buf[2:2 + 512]
-    fc1 = buf[514]; rx_sum = (buf[515] << 8) | buf[516]
+    fc0 = buf[0]; mask = buf[1]; data = buf[2:2 + count]
+    fc1 = buf[2 + count]; rx_sum = (buf[3 + count] << 8) | buf[4 + count]
     calc = sum(data) & 0xFFFF
     tear = (fc0 != fc1); complete = (mask == 0xFF); sum_ok = (rx_sum == calc)
     return {"ok": (sum_ok and not tear and complete), "data": data, "framecnt": fc0,

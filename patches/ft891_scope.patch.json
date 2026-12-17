@@ -1,7 +1,7 @@
 {
   "name": "FT-891 DSP-FFT Scope (ZS CAT)",
-  "version": "1.1",
-  "note": "FT-891 ~24 kHz DSP-FFT panadapter read over CAT. MAIN adds a new ZS CAT verb (arm/read a 512-bin spectrum frame); DSP adds a 1024-pt FFT spectrum engine with a 3 kHz fixed-comb fix. Contains ONLY the mod author's own bytes plus SHA-256/size fingerprints of the firmware it targets - no Yaesu firmware. The main target is a flat 0x60000 image; the dsp target is a variable-length DSP .dat this patch grows (its length+checksum header bytes are carried in the patch). Apply to your own official firmware. See docs/ZS_SCOPE_PROTOCOL.md and patch-src/scope/.",
+  "version": "1.2",
+  "note": "FT-891 ~24 kHz DSP-FFT panadapter read over CAT. MAIN adds a new ZS CAT verb (arm/read a 512-bin spectrum frame, with an optional configurable transfer window for higher frame rate); DSP adds a 1024-pt FFT spectrum engine with a 3 kHz fixed-comb fix. Contains ONLY the mod author's own bytes plus SHA-256/size fingerprints of the firmware it targets - no Yaesu firmware. The main target is a flat 0x60000 image; the dsp target is a variable-length DSP .dat this patch grows (its length+checksum header bytes are carried in the patch). Apply to your own official firmware. See docs/ZS_SCOPE_PROTOCOL.md and patch-src/scope/.",
   "targets": {
     "dsp": {
       "base_name": "AH065_V0205.dat",
@@ -41,7 +41,7 @@
       "base_name": "AH065_M_V0110.bin",
       "base_size": 393216,
       "base_sha256": "ce63d753f453a4de60cde100afaa1da607779b22af7dbd037187277e506272a3",
-      "result_sha256": "441c299c5f08f1b09287614f3ec9210d141cbc70c2dbe3a0c7a07ef844aaae8e",
+      "result_sha256": "795e7ed2bcace00bf35f55ac97e554b4aeec200e9af40e01c8546e3d9f3868a3",
       "regions": [
         {
           "offset": "0x192db",
@@ -440,217 +440,272 @@
         },
         {
           "offset": "0x2fe04",
-          "hex": "81caa83258700142a833587001aea837587002341aa27a0500",
-          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffff"
+          "hex": "81caa83258700148a833587001b4a834587002e6a837587002441aa27a0500",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2fe1e",
+          "offset": "0x2fe24",
           "hex": "81cbfc08685888d0a80a450288f9e80f175017701072107201f064020b751a0c46e218bbfc02685888d0a80a450288f9e80f104b104b148b0b751a0c46e80cbb4602fb01ab184302fb186aab00",
           "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2fe6c",
+          "offset": "0x2fe72",
           "hex": "9102f8016aa800",
           "expect": "ffffffffffffff"
         },
         {
-          "offset": "0x2fe74",
+          "offset": "0x2fe7a",
           "hex": "910001006ba200",
           "expect": "ffffffffffffff"
         },
         {
-          "offset": "0x2fe7c",
+          "offset": "0x2fe82",
           "hex": "91047a0e80001b7646fcf8006aa800",
           "expect": "ffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2fe8c",
+          "offset": "0x2fe92",
           "hex": "9101f8",
           "expect": "ffffff"
         },
         {
-          "offset": "0x2fe90",
-          "hex": "5c000194f8045c00018e6a2800",
+          "offset": "0x2fe96",
+          "hex": "5c0001a4f8045c00019e6a2800",
           "expect": "ffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2fe9e",
-          "hex": "91075c0001846a2800",
+          "offset": "0x2fea4",
+          "hex": "91075c0001946a2800",
           "expect": "ffffffffffffffffff"
         },
         {
-          "offset": "0x2fea8",
-          "hex": "91065c00017a6a2800",
+          "offset": "0x2feae",
+          "hex": "91065c00018a6a2800",
           "expect": "ffffffffffffffffff"
         },
         {
-          "offset": "0x2feb2",
-          "hex": "91055c0001706a2800",
+          "offset": "0x2feb8",
+          "hex": "91055c0001806a2800",
           "expect": "ffffffffffffffffff"
         },
         {
-          "offset": "0x2febc",
-          "hex": "91045c0001660cb85c0001607a06000800006a2800",
+          "offset": "0x2fec2",
+          "hex": "91045c0001760cb85c0001707a06000800006a2800",
           "expect": "ffffffffffffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2fed2",
+          "offset": "0x2fed8",
           "hex": "91016a2000",
           "expect": "ffffffffff"
         },
         {
-          "offset": "0x2fed8",
+          "offset": "0x2fede",
           "hex": "91021c0844041b7646ecf8006aa800",
           "expect": "ffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2fee8",
+          "offset": "0x2feee",
           "hex": "9100f85a6aa800",
           "expect": "ffffffffffffff"
         },
         {
-          "offset": "0x2fef0",
+          "offset": "0x2fef6",
           "hex": "81c8f8536aa800",
           "expect": "ffffffffffffff"
         },
         {
-          "offset": "0x2fef8",
+          "offset": "0x2fefe",
           "hex": "81c96a2c00",
           "expect": "ffffffffff"
         },
         {
-          "offset": "0x2fefe",
+          "offset": "0x2ff04",
           "hex": "91017a0500",
           "expect": "ffffffffff"
         },
         {
-          "offset": "0x2ff04",
+          "offset": "0x2ff0a",
           "hex": "91207a0100",
           "expect": "ffffffffff"
         },
         {
-          "offset": "0x2ff0a",
+          "offset": "0x2ff10",
           "hex": "81ca0ccc472c685a0ca811481148e80f8830a83a4502880768980b710ca8e80f8830a83a4502880768980b710b751a0c40d0f83b68986a2800",
           "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2ff44",
+          "offset": "0x2ff4a",
           "hex": "9101088888035a01936a1aa27a0500",
           "expect": "ffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2ff54",
+          "offset": "0x2ff5a",
           "hex": "81cbfc08685888d0a80a450288f9e80f175017701072107201f064020b751a0c46e218bbfc02685888d0a80a450288f9e80f104b104b148b0b751a0c46e80cbb4602fb01ab184302fb187a0100",
           "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2ffa2",
+          "offset": "0x2ffa8",
           "hex": "91200cbc0ccc470c682868980b720b711a0c40f06aab00",
           "expect": "ffffffffffffffffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2ffba",
+          "offset": "0x2ffc0",
           "hex": "91015800",
           "expect": "ffffffff"
         },
         {
-          "offset": "0x2ffbf",
+          "offset": "0x2ffc5",
           "hex": "2a18997a0500",
           "expect": "ffffffffffff"
         },
         {
-          "offset": "0x2ffc6",
+          "offset": "0x2ffcc",
           "hex": "81cbfc02685888d0a80a450288f9e80f1049104914890b751a0c46e86aa900",
           "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2ffe6",
-          "hex": "91200c9947261aa201006ba200",
+          "offset": "0x2ffec",
+          "hex": "91200c9947361aa201006ba200",
           "expect": "ffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2fff4",
+          "offset": "0x2fffa",
           "hex": "95446ba200",
           "expect": "ffffffffff"
         },
         {
-          "offset": "0x2fffa",
+          "offset": "0x30000",
           "hex": "91166aaa00",
           "expect": "ffffffffff"
         },
         {
-          "offset": "0x30000",
-          "hex": "91127a025a42b0c001006ba200",
+          "offset": "0x30006",
+          "hex": "91126ba200",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x3000c",
+          "hex": "9108790202006ba200",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x30016",
+          "hex": "910a7a025a42b0c001006ba200",
           "expect": "ffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x3000e",
+          "offset": "0x30024",
           "hex": "911a400a1aa201006ba200",
           "expect": "ffffffffffffffffffffff"
         },
         {
-          "offset": "0x3001a",
+          "offset": "0x30030",
           "hex": "911af8016aa800",
           "expect": "ffffffffffffff"
         },
         {
-          "offset": "0x30022",
-          "hex": "91015800fec2790640006a3000",
+          "offset": "0x30038",
+          "hex": "91015800feb2790640006a3000",
           "expect": "ffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x30031",
+          "offset": "0x30047",
           "hex": "64737046061b5646f254706aa800",
           "expect": "ffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x30041",
+          "offset": "0x30057",
           "hex": "636a3800",
           "expect": "ffffffff"
         },
         {
-          "offset": "0x30047",
+          "offset": "0x3005d",
           "hex": "64727054707a0100",
           "expect": "ffffffffffffffff"
         },
         {
-          "offset": "0x30050",
+          "offset": "0x30066",
           "hex": "5849f8a568980b71f85a68980b7101006b2200",
           "expect": "ffffffffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x30064",
+          "offset": "0x3007a",
           "hex": "911a7a035a42b0c01fb258700010f8ee68980f306ba000",
           "expect": "ffffffffffffffffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x3007c",
+          "offset": "0x30092",
           "hex": "2ec45a019384188868980b716a2800",
           "expect": "ffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x3008c",
+          "offset": "0x300a2",
           "hex": "954068980b71f8",
           "expect": "ffffffffffffff"
         },
         {
-          "offset": "0x30094",
+          "offset": "0x300aa",
           "hex": "68980b717a0200",
           "expect": "ffffffffffffff"
         },
         {
-          "offset": "0x3009c",
-          "hex": "934079040200195568286898175009050b720b711b5446f06a2800",
-          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          "offset": "0x300b2",
+          "hex": "93406b2000",
+          "expect": "ffffffffff"
         },
         {
           "offset": "0x300b8",
-          "hex": "954068980b710c5868980b710cd86898790002086ba000",
+          "hex": "910817700a826b2400",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x300c2",
+          "hex": "910a195568286898175009050b720b711b5446f06a2800",
           "expect": "ffffffffffffffffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x300d0",
-          "hex": "2ec45a019384",
+          "offset": "0x300da",
+          "hex": "954068980b710c5868980b710cd868986b2000",
+          "expect": "ffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x300ee",
+          "hex": "910a791000086ba000",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x300f8",
+          "hex": "2ec45a0193847a0500",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x30102",
+          "hex": "81cb1922fc03685888d0a80a450288f9e80f17501052105264020b751a0c46e61933fc03685888d0a80a450288f9e80f17501053105364030b751a0c46e6792202004504790201",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x3014a",
+          "hex": "0d3346020f13792302004304790302000d2009307920020043087900020019200d036ba200",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x30170",
+          "hex": "91086ba300",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x30176",
+          "hex": "910a7a0100",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x3017c",
+          "hex": "91200c2868980b710ca868980b710c3868980b710cb86898f8046aa800",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x3019a",
+          "hex": "91015800fd50",
           "expect": "ffffffffffff"
         }
       ]

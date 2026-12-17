@@ -14,6 +14,7 @@ from_hex	to_hex	size_bytes	patch	notes
 0xFF9036	0xFF9040	10	FT-891 Smart ATAS-120A Tuning (Configurable SWR Target & 40m Soft-Landing)	reserved (external): cold-boot magic + SWR target index + toast timer + fine-tune state machine — https://github.com/rwjblue/ft-891-patches/tree/main/patches/atas-tune
 0xFF9100	0xFF9103	3	FT-891 DSP-FFT Scope (ZS CAT)	PEEKFLAG (0xFF9100), CAPCNT (0xFF9101), EXPLEN (0xFF9102)
 0xFF9104	0xFF9108	4	FT-891 DSP-FFT Scope (ZS CAT)	TMP 32-bit DSP peek address
+0xFF9108	0xFF910C	4	FT-891 DSP-FFT Scope (ZS CAT)	WSTART (0xFF9108), WCOUNT (0xFF910A) — ZS4 transfer window (bins)
 0xFF9111	0xFF9114	3	FT-891 DSP-FFT Scope (ZS CAT)	CHUNKPEND (0xFF9111), CHUNKST (0xFF9112), CHUNKCNT (0xFF9113)
 0xFF9116	0xFF911E	8	FT-891 DSP-FFT Scope (ZS CAT)	COMPLETE (0xFF9116), FRAMECNT (0xFF9117), CKSUM (0xFF9118), IDX (0xFF9119), SCOPEARM magic (0xFF911A-0xFF911D)
 0xFF9120	0xFF9138	24	FT-891 DSP-FFT Scope (ZS CAT)	CAPBUF hex reply capture buffer (clamped to 24 B)

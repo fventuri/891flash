@@ -3,6 +3,8 @@
 	.equ CAPCNT,     0xff9101
 	.equ EXPLEN,     0xff9102
 	.equ TMP,        0xff9104
+	.equ WSTART,     0xff9108
+	.equ WCOUNT,     0xff910a
 	.equ CHUNKPEND,  0xff9111
 	.equ CHUNKST,    0xff9112
 	.equ CHUNKCNT,   0xff9113

@@ -41,10 +41,11 @@ its two functions `scope_set()` / `scope_read_raw()` are the entire wire protoco
 |---------|------|-------|---------|
 | **`ZS3`** | `ZS3` + 2 hex + `;` | `ZS<hh>;` | **Arm / disarm** the scope. `ZS301;` arms, `ZS300;` disarms; the radio echoes the new state (`ZS01;` / `ZS00;`). |
 | **`ZS7`** | `ZS7;` | **raw binary** (§3) | **Read one spectrum frame.** Returns the most recent *complete* frame. |
+| **`ZS4`** | `ZS4` + 3 hex `start` + 3 hex `count` + `;` | `ZS<ssss><cccc>;` | **(optional) Set the transfer window.** The next `ZS7;` streams only `count` bins starting at bin `start`, instead of all 512. Values are clamped (`start`≤511, `count` 1…512, `start+count`≤512) and the **clamped** `start`/`count` are echoed back, each as 4 hex. A narrower window means a shorter frame, hence a higher frame rate and less CAT contention (see §3.1). |
 | `ZS1` | `ZS1` + 8 hex addr + 2 hex len + `;` | `ZS<hex>;` | *(debug)* DSP memory peek. Not needed for a scope client. |
 | `ZS2` | `ZS2` + 8 hex addr + 2 hex len + `;` | `ZS<hex>;` | *(debug)* read H8S RAM directly (e.g. the assembled spectrum / status words). Not needed for a scope client. |
 
-A scope client only needs **`ZS3`** and **`ZS7`**.
+A scope client only needs **`ZS3`** and **`ZS7`**; **`ZS4`** is optional (see §3.1).
 
 ### Lifecycle
 
@@ -97,6 +98,43 @@ disarmed (status 0xEE), 3 bytes total:
 Reading tips: after writing `ZS7;`, flush the input buffer first, then read until you see
 `A5 5A`; a byte-timeout of ~1 s is plenty. If you get `A5 5A EE`, you forgot to arm (or the
 radio dropped the arm — just re-send `ZS301;`).
+
+### 3.1 Transfer window (`ZS4`) — faster, narrower reads
+
+By default `ZS7;` streams all **512** bins (the 520-byte frame above). `ZS4` lets a client
+ask for only a **slice** of the spectrum, which is useful when you care about a narrow span
+(e.g. a CW signal) and want a much higher frame rate.
+
+```
+ZS4 <start:3hex> <count:3hex> ;      e.g.  ZS4 100 040 ;   -> start bin 256, 64 bins
+     -> echo  ZS<start:4hex><count:4hex>;   (the clamped values actually in effect)
+```
+
+After `ZS4`, each `ZS7;` returns the **same frame shape** as §3 but with exactly `count`
+data bytes instead of 512:
+
+```
+  ┌──────┬──────┬──────┬──────────┬──────┬──────────────────┬──────────┬────────┬────────┐
+  │ 0xA5 │ 0x5A │ 0x00 │ FRAMECNT │ MASK │ count data bytes │ FRAMECNT │ sum_hi │ sum_lo │
+  └──────┴──────┴──────┴──────────┴──────┴──────────────────┴──────────┴────────┴────────┘
+  total length = count + 8;  data[i] is FFT bin (start + i);  sum16 is over the count bytes.
+```
+
+Notes:
+
+- **Backward compatible.** The default window is `start=0, count=512`, i.e. the exact 520-byte
+  frame in §3. **Every `ZS301;` arm resets the window to full (0, 512)** — so a client that
+  just arms and reads always gets the full frame, and a stale window left by another client
+  can never surprise a fresh one. A client that wants a window sets it *after* arming.
+- **The client owns `count`.** The frame does not re-encode `count`; read exactly the `count`
+  bytes you asked for (you set it, and `ZS4` echoed the clamped value). Map `data[i]` to bin
+  `start + i`, then to RF with the §5 formula.
+- **Why it's faster.** At 38400 baud the frame rate is serial-limited, so fewer bytes ≈
+  proportionally more frames per second. Measured on hardware: 512 bins ≈ 6.7 fps, 64 bins
+  (±3 kHz) ≈ 44 fps, 16 bins (±750 Hz) ≈ 113 fps. A narrow window also floods the CAT bus far
+  less, leaving room for normal polling (frequency, mode, S-meter).
+- The DSP still computes the full 512-bin spectrum; `ZS4` only changes how much MAIN streams
+  back, so the spectral content and the §4/§5 interpretation are unchanged.
 
 ## 4. What the data bytes mean (amplitude)
 
