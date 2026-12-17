@@ -99,13 +99,13 @@
     <label><input type="checkbox" id="dry" checked> Dry run (validate image and handshake, no erase/write)</label>
   </div>
   <div class="row">
-    <label><input type="checkbox" id="readback" disabled> Experimental: compare all 384 KiB after writing (MAIN/PANEL only)</label>
-    <span class="muted">Off: MCU checksum only. Readback is not a backup. Programming erases first.</span>
+    <span class="muted">MAIN and PANEL writes require a full 384 KiB readback. Keep power and USB connected until verification ends. This is not a backup.</span>
   </div>
   <div id="dryOff" class="warn danger hidden">Dry run is OFF — Flash will ERASE and WRITE the selected target.</div>
   <div class="row" style="margin-top:.6rem">
     <button id="preflight" disabled>Check image offline</button>
     <button id="flash" class="primary" disabled>Connect &amp; Flash</button>
+    <button id="report" disabled>Download last MCU diagnostics (.json)</button>
     <button id="clear">Clear log</button>
   </div>
   <div class="row" style="margin-top:.6rem"><progress id="bar" value="0" max="1"></progress>
@@ -145,8 +145,13 @@ function log(msg, cls) {
   d.textContent = new Date().toLocaleTimeString() + '  ' + msg;
   logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight;
 }
+let lastReport;
+$('report').addEventListener('click', () => {
+  if (lastReport) downloadBytes(JSON.stringify(lastReport, null, 2), 'ft891-' + lastReport.target + '-diagnostics.json');
+});
 const ui = {
   log,
+  diagnostics(report) { lastReport = report; },
   progress(fraction, detail) { $('bar').value = fraction; $('pct').textContent = `${Math.round(fraction * 100)}%  ${detail || ''}`; },
 };
 const readBytes = async (file) => new Uint8Array(await file.arrayBuffer());
@@ -341,7 +346,11 @@ function renderPatchInfo() {
 $('pickPort').addEventListener('click', async () => {
   if (!('serial' in navigator)) { $('portState').textContent = 'WebSerial unavailable — use Chrome/Edge or Firefox 151+ over localhost/https.'; $('portState').className = 'err'; return; }
   try {
-    st.port = await navigator.serial.requestPort();
+    const port = await navigator.serial.requestPort();
+    if (st.busy) return;
+    st.port = port;
+    $('dry').checked = true;
+    $('dryOff').classList.add('hidden');
     const i = (st.port.getInfo && st.port.getInfo()) || {};
     const vid = i.usbVendorId, pid = i.usbProductId;
     const cp210x = vid === 0x10c4;
@@ -352,6 +361,15 @@ $('pickPort').addEventListener('click', async () => {
     $('s5').classList.add('done');
     updateFlashEnabled();
   } catch (e) { $('portState').textContent = 'No port selected.'; $('portState').className = 'muted'; }
+});
+
+navigator.serial?.addEventListener('disconnect', event => {
+  if (event.target !== st.port) return;
+  st.port = null;
+  $('dry').checked = true;
+  $('dryOff').classList.add('hidden');
+  $('portState').textContent = 'Disconnected. Verify the radio and select the Enhanced port again.';
+  updateFlashEnabled();
 });
 
 // ---- step 6: flash ---------------------------------------------------------
@@ -385,14 +403,15 @@ function renderEntry() {
 function updateFlashEnabled() {
   $('flash').disabled = st.busy || !(st.port && st.target);
   $('preflight').disabled = st.busy || !st.target;
-  $('readback').disabled = $('dry').checked || !st.target || st.target === 'dsp';
+  $('pickPort').disabled = $('dry').disabled = st.busy;
+  $('report').disabled = st.busy || !lastReport;
 }
 
 $('dry').addEventListener('change', () => {
   $('dryOff').classList.toggle('hidden', $('dry').checked);
   updateFlashEnabled();
 });
-$('clear').addEventListener('click', () => { logEl.textContent = ''; $('bar').value = 0; $('pct').textContent = ''; });
+$('clear').addEventListener('click', () => { lastReport = null; updateFlashEnabled(); logEl.textContent = ''; $('bar').value = 0; $('pct').textContent = ''; });
 
 async function buildImage(t) {
   const src = st.fw[t];
@@ -425,7 +444,9 @@ async function run(offline) {
   const t = st.target, port = st.port, dry = $('dry').checked;
   if (st.busy || !t || (!offline && !port)) return;
   const expected = $('expected').value;
-  const readback = !offline && !$('readback').disabled && $('readback').checked;
+  const readback = !offline && !dry && t !== 'dsp';
+  if (!offline && !dry && !confirm('ERASE and write ' + t.toUpperCase() + '? Check the physical radio, its entry mode and Enhanced USB port. A boot reply cannot identify the individual radio or board.')) return;
+  if (!offline) lastReport = null;
   st.busy = true;
   updateFlashEnabled();
   $('bar').value = 0; $('pct').textContent = '';
@@ -438,6 +459,7 @@ async function run(offline) {
       log('Preflight OK. No radio contacted.', 'ok');
       return;
     }
+    if (port !== st.port) throw new Error('Selected port changed');
     tr = new WebSerialTransport(port);
     log(`=== ${t.toUpperCase()} ${dry ? 'DRY RUN' : 'FLASH'} ===`);
     if (t === 'dsp') await flashDsp(tr, opts);
@@ -450,6 +472,10 @@ async function run(offline) {
       log('If the radio was power-cycled, click "Select port…" again to reconnect.', 'muted');
   } finally {
     if (tr) { try { await tr.close(); } catch (_) {} }
+    if (!offline) {
+      $('dry').checked = true;
+      $('dryOff').classList.add('hidden');
+    }
     st.busy = false;
     updateFlashEnabled();
   }
