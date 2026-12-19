@@ -49,6 +49,8 @@
 	;;        match could let the first mode change mis-save one class slot.
 	;;     0xFF8F0C = scratch for the FRAM seed-magic read
 	;;     0xFF8F0D = this call's class C (held across FRAM calls, which clobber regs)
+	;;     0xFF8F10..12 = shadow of the live EE/EF/F0 as last loaded/saved for the
+	;;        current class (v1.1 fix, see .Lsame)
 	;;
 	;; Author's own code; no Yaesu firmware bytes copied.  Apply to your own
 	;; official AH065_M_V0110 image.
@@ -132,12 +134,13 @@ _modekeys:
 	mov.b	r2l, @0xff8f0d:32	; stash C (FRAM calls clobber r2)
 	mov.b	@0xff8f08:32, r0l	; r0l = lastclass L
 	cmp.b	r2l, r0l
-	beq	.Ldone			; class unchanged -> no work (also covers reassign)
+	beq	.Lsame			; class unchanged -> only persist an in-mode edit
 
 	;; ---- transition: save OLD class (if valid), load NEW ----
 	cmp.b	#4, r0l
 	bcc	.Lload			; L >= 4 -> invalid, skip save
-	bsr	.Lslot			; r0l = L -> r1 = 0x5602 + L*3
+	bsr	.Lslot:16		; r0l = L -> r1 = 0x5602 + L*3  (v1.1: >127 B away now,
+					;  so force disp16: GAS wraps an out-of-range disp8 silently)
 	mov.w	#3, r2
 	mov.l	#0xff8cee, er3
 	jsr	@0x387c:24		; writeN: live EE/EF/F0 -> table[L]
@@ -147,8 +150,37 @@ _modekeys:
 	mov.w	#3, r2
 	mov.l	#0xff8cee, er3
 	jsr	@0x379c:24		; readN: table[C] -> EE/EF/F0 (labels+dispatch follow)
+	bsr	.Lsnap			; shadow = what we just loaded
 	mov.b	@0xff8f0d:32, r0l	; C
 	mov.b	r0l, @0xff8f08:32	; lastclass = C
+	bra	.Ldone
+
+	;; ---- class unchanged: persist an in-mode edit straight away (v1.1 fix) ----
+	;; v1.0 saved the live bytes to the class slot only on the NEXT class change,
+	;; so an edit followed by power-off without a mode-class change was lost: the
+	;; cold-boot LOAD put the stale slot back over stock's own saved assignment.
+	;; Now: whenever the live EE/EF/F0 differ from the shadow, write them to
+	;; table[C] at once (3-byte FRAM write, no wear concern) and update the shadow.
+.Lsame:
+	mov.b	@0xff8cee:32, r0l
+	mov.b	@0xff8f10:32, r0h
+	cmp.b	r0h, r0l
+	bne	.Lsave
+	mov.b	@0xff8cef:32, r0l
+	mov.b	@0xff8f11:32, r0h
+	cmp.b	r0h, r0l
+	bne	.Lsave
+	mov.b	@0xff8cf0:32, r0l
+	mov.b	@0xff8f12:32, r0h
+	cmp.b	r0h, r0l
+	beq	.Ldone			; no edit -> no work
+.Lsave:
+	mov.b	@0xff8f0d:32, r0l	; C
+	bsr	.Lslot			; r1 = 0x5602 + C*3
+	mov.w	#3, r2
+	mov.l	#0xff8cee, er3
+	jsr	@0x387c:24		; writeN: live EE/EF/F0 -> table[C]
+	bsr	.Lsnap
 
 .Ldone:
 	mov.l	@er7+, er3
@@ -164,4 +196,14 @@ _modekeys:
 	add.w	r1, r1			; 2*class
 	add.w	r0, r1			; 3*class
 	add.w	#0x5602, r1		; + table base
+	rts
+
+	;; shadow (0xFF8F10..12) = live EE/EF/F0  (clobbers r0l)
+.Lsnap:
+	mov.b	@0xff8cee:32, r0l
+	mov.b	r0l, @0xff8f10:32
+	mov.b	@0xff8cef:32, r0l
+	mov.b	r0l, @0xff8f11:32
+	mov.b	@0xff8cf0:32, r0l
+	mov.b	r0l, @0xff8f12:32
 	rts

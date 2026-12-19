@@ -29,12 +29,12 @@ class only. No new gesture to learn.
   three bytes when the mode class changes — so labels *and* behaviour follow, with no
   per-function code.
 - The **stock reassign path is untouched.** Holding a key + MULTI writes the live bytes
-  exactly as before; the patch only snapshots them into the old class's slot when you
-  leave that class, and loads the new class's slot.
+  exactly as before; the patch saves them into the current class's slot as soon as
+  they change, and loads the new class's slot when the class changes.
 - Per-class sets live in otherwise-unused **FRAM** (`0x5602`, 4×3 bytes, behind a magic
   byte `'M'` at `0x5600`). **The first boot after flashing seeds all four classes from
   your current (global) assignments**, so nothing is lost — they diverge only as you
-  edit per mode. Uses a few unused RAM bytes (`0xFF8F08–0xFF8F0D`). No Yaesu firmware
+  edit per mode. Uses a few unused RAM bytes (`0xFF8F08–0xFF8F0D`, `0xFF8F10–0xFF8F12`). No Yaesu firmware
   bytes are copied.
 
 ## How it works
@@ -50,7 +50,14 @@ redirects the `jsr 0x2935A` at **`0x15EE`** to a cave routine (`0x2F600`) that:
 1. re-issues the displaced `jsr 0x2935A` (stock behaviour intact);
 2. reads the current mode class and compares it with the last class (a RAM byte);
 3. **on a class change:** writes the live `0xFF8CEE/EF/F0` into the *old* class's FRAM
-   slot, then loads the *new* class's slot into those three bytes.
+   slot, then loads the *new* class's slot into those three bytes;
+4. **with the class unchanged:** compares the live bytes with a shadow copy
+   (`0xFF8F10–0xFF8F12`) of what was last loaded or saved, and on a difference (an
+   in-mode edit) writes them into the *current* class's slot at once.
+
+Step 4 is new in v1.1. v1.0 saved an edit only at the next class change, so an edit
+followed by a power-off in the same mode class was lost: at power-up the stale slot was
+loaded over the stock-saved assignment.
 
 Because it runs every loop pass, it catches a mode change from **any** source — front
 panel, CAT `MD`, or a band/memory recall that brings in a different mode — within one
@@ -76,8 +83,8 @@ absolute jumps, so it must be linked at its real placement address, not relocate
 
 The patch (`../../patches/ft891_modekeys.patch.json`):
 - base: official `AH065_M_V0110.bin` (sha256 `ce63d7…`)
-- **result sha256** `197fca74afee2d7df0aeaf72d860342fb7c8d9e5777e03120e9e1491e52d1f3c`
-- changes only 2 regions: the 4-byte hook at `0x15EE`, and the 320-byte cave at `0x2F600`.
+- **result sha256** `3e48aecf0d6f3013a21d17b09fdc77d9ac0a5a077f2292e9d0f9e0186fc8b07e`
+- changes only 2 regions: the 4-byte hook at `0x15EE`, and the 436-byte cave at `0x2F600`.
 
 ## Flashing
 
@@ -87,8 +94,8 @@ MAIN image only. Apply with the `891flash` web app (tick it in the patch list) o
 ### Stacking with the other mods
 
 **Stackable** with the Supply-Voltage, QUICK DIAL Fine Steps, WAIT-defer, Band Up/Down
-and IF-SHIFT/WIDTH-preserve mods: its in-place edit (`0x15EE`), cave (`0x2F600–0x2F740`),
-FRAM (`0x5600–0x560D`) and RAM (`0xFF8F08–0xFF8F0D`) don't overlap any of theirs. Tick
+and IF-SHIFT/WIDTH-preserve mods: its in-place edit (`0x15EE`), cave (`0x2F600–0x2F7B4`),
+FRAM (`0x5600–0x560D`) and RAM (`0xFF8F08–0xFF8F0D`, `0xFF8F10–0xFF8F12`) don't overlap any of theirs. Tick
 them together in the web app, or [repeat `-patch` in one CLI invocation](../../docs/CREATING_A_PATCH.md#stacking).
 
 Requested by Tim N9PUZ. Apply to your own official firmware image.
