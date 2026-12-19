@@ -17,6 +17,14 @@ macOS, Linux, and the Raspberry Pi.
 > Keep downloads, decoded and modified images, and any private diffs local.
 > [Preparing a file](docs/QUICKSTART.md) and writing a radio are separate operations.
 
+> ⚠️ **Check Menu `18-02 [DSP VERSION]` before ever flashing DSP.**
+> Late-production FT-891 radios can ship with factory DSP newer than Yaesu's
+> December 2022 public `AH065_V0205.dat` (such as factory **DSP `V02-08`**).
+> Flashing `DSP V02-05` onto a newer factory DSP locks front-panel buttons,
+> VFO dial, S-meter, and RX/TX until Yaesu Technical Support supplies a
+> matching newer DSP image (re-flashing Yaesu's December 2022 package
+> reproduces the same lockup). Standard MAIN and PANEL mods never touch DSP.
+
 ---
 
 ## What's in the box
