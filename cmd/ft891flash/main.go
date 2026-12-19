@@ -8,7 +8,8 @@
 //
 //	ft891flash --main  /dev/ttyUSB0 AH065_M_V0110.bin
 //	ft891flash --panel /dev/ttyUSB0 AH065_P_V0101.bin
-//	ft891flash --dsp   /dev/ttyUSB0 AH065_V0205.dat
+//	ft891flash --dsp --installed-version 02-05 /dev/ttyUSB0 AH065_V0205.dat
+//	ft891flash --check-versions /dev/ttyUSB0     (normal-mode CAT version check)
 //	ft891flash --main --dry-run /dev/ttyUSB0     (read-only handshake, no write)
 //	ft891flash --list                            (list serial ports)
 //
@@ -810,14 +811,18 @@ func handshakeAndErase(port serial.Port, target string, dryRun bool, switchBaud 
 
 func main() {
 	var (
-		fMain      = flag.Bool("main", false, "Write the MAIN CPU firmware (rear PGM switch LEFT at power-on)")
-		fPanel     = flag.Bool("panel", false, "Write the front-panel firmware ([PWR/LOCK]+[BAND]+[FAST] at power-on)")
-		fDSP       = flag.Bool("dsp", false, "Write the DSP firmware (hold [PWR/LOCK]+[F]+[C] at power-on -> \"DSP WRITE MODE\"; firmware is the raw .dat)")
-		fDry       = flag.Bool("dry-run", false, "Check supplied file and handshake; never erase or write")
-		fPreflight = flag.Bool("preflight", false, "Check a final image without a serial port")
-		fReadback  = flag.Bool("readback", false, "Compare all programmed MAIN/PANEL bytes (experimental)")
-		expected   string
-		fList      = flag.Bool("list", false, "List available serial ports and exit")
+		fMain          = flag.Bool("main", false, "Write the MAIN CPU firmware (rear PGM switch LEFT at power-on)")
+		fPanel         = flag.Bool("panel", false, "Write the front-panel firmware ([PWR/LOCK]+[BAND]+[FAST] at power-on)")
+		fDSP           = flag.Bool("dsp", false, "Write the DSP firmware (hold [PWR/LOCK]+[F]+[C] at power-on -> \"DSP WRITE MODE\"; firmware is the raw .dat)")
+		fDry           = flag.Bool("dry-run", false, "Check supplied file and handshake; never erase or write")
+		fPreflight     = flag.Bool("preflight", false, "Check a final image without a serial port")
+		fReadback      = flag.Bool("readback", false, "Compare all programmed MAIN/PANEL bytes (experimental)")
+		fCheckVersions = flag.Bool("check-versions", false, "Query installed MAIN/PANEL/DSP versions over normal-mode CAT and check for downgrade risk")
+		fCatBaud       = flag.Int("cat-baud", 0, "CAT baud rate for --check-versions (0 probes 38400, 19200, 9600, 4800)")
+		fInstalledVer  = flag.String("installed-version", "", "Installed board version VV-RR from Menu 18-01/18-02/18-03 or --check-versions (required for live --dsp writes)")
+		fImageVer      = flag.String("image-version", "", "Target image version VV-RR (optional; defaults to Dec 2022 public version)")
+		expected       string
+		fList          = flag.Bool("list", false, "List available serial ports and exit")
 	)
 	flag.Func("expect-sha256", "Trusted BOARD:SHA256 of the final image", func(value string) error {
 		if value == "" || expected != "" {
@@ -848,6 +853,28 @@ func main() {
 		targets++
 		target = "dsp"
 	}
+
+	if *fCheckVersions {
+		if targets > 1 {
+			fail("at most one of --main, --panel or --dsp may be combined with --check-versions")
+		}
+		if *fDry || *fPreflight || *fReadback || expected != "" || *fInstalledVer != "" || *fImageVer != "" {
+			fail("--check-versions cannot be combined with flash/preflight flags")
+		}
+		args := flag.Args()
+		if len(args) != 1 {
+			fail("--check-versions requires one PORT argument and no firmware file")
+		}
+		if err := runCheckVersions(args[0], target, *fCatBaud, openPort, os.Stdout); err != nil {
+			fmt.Fprintf(os.Stderr, "\nERROR: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *fCatBaud != 0 {
+		fail("--cat-baud is only valid with --check-versions")
+	}
+
 	if targets != 1 {
 		fail("exactly one of --main, --panel or --dsp is required")
 	}
@@ -886,6 +913,13 @@ func main() {
 		fail("firmware required except for a handshake-only dry run")
 	} else {
 		fmt.Println("Handshake only: no image supplied or checked.")
+	}
+	if err := checkWriteVersionGuard(target, *fDry, *fPreflight, *fInstalledVer, *fImageVer, sha256HexBytes(firmware)); err != nil {
+		fmt.Fprintln(os.Stderr, "Preflight failed:", err)
+		os.Exit(1)
+	}
+	if target == "dsp" && (*fDry || *fPreflight) && strings.TrimSpace(*fInstalledVer) == "" {
+		fmt.Println("Note: before a live --dsp write, verify Menu 18-02 [DSP VERSION] (or run --check-versions in normal mode) and pass --installed-version VV-RR. Never flash V02-05 onto factory DSP newer than V02-05 (such as V02-08).")
 	}
 	if *fPreflight {
 		fmt.Println("Preflight OK. No radio contacted.")
@@ -930,14 +964,22 @@ func usage() {
 Usage:
   ft891flash --main  PORT firmware.bin
   ft891flash --panel PORT firmware.bin
-  ft891flash --dsp   PORT firmware.dat
-  ft891flash --main --dry-run PORT [firmware.bin]  (handshake; check file if supplied)
-  ft891flash --main --preflight firmware.bin       (offline; no port)
-  ft891flash --list                     (list serial ports)
+  ft891flash --dsp --installed-version 02-05 PORT firmware.dat
+  ft891flash --check-versions [--cat-baud BAUD] PORT (normal-mode CAT version check)
+  ft891flash --main --dry-run PORT [firmware.bin]    (handshake; check file if supplied)
+  ft891flash --main --preflight firmware.bin         (offline; no port)
+  ft891flash --list                                  (list serial ports)
 
 PORT is /dev/ttyUSB0 (Linux), /dev/tty.usbserial-XXXX (macOS) or COMx (Windows).
 Decode an .SFL to .bin first, or apply a patch, with ft891patch. MAIN/PANEL
 firmware must be exactly 384 KB; DSP firmware is the raw .dat.
+
+Live --dsp writes require --installed-version VV-RR from Menu 18-02 [DSP VERSION]
+(or --check-versions in normal mode). Late-production FT-891 radios can ship with
+factory DSP newer than V02-05 (such as V02-08); downgrading DSP to V02-05 locks
+the radio until Yaesu Technical Support supplies a matching newer DSP image.
+Passing --installed-version on --main or --panel also blocks board downgrades.
+Use --image-version VV-RR only when flashing a newer DSP .dat from Yaesu Support.
 
 Optional --expect-sha256 BOARD:SHA256 pins the final image (main, panel or dsp).
 Experimental --readback compares MAIN/PANEL after writing and checking the sum.

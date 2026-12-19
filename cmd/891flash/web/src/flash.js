@@ -11,6 +11,15 @@ import { sleep, hex, hexSpace } from './util.js';
 import { sha256hex } from './patch.js';
 
 export const FIRMWARE_SIZE = 0x60000; // 384 KB (MAIN and PANEL)
+export const PUBLIC_BOARD_VERSIONS = Object.freeze({
+  main: '01-10',
+  panel: '01-01',
+  dsp: '02-05',
+});
+export const KNOWN_DSP_V0205_SHA256 = Object.freeze({
+  c5ca7361d8baa5891994c54baf94b1f879a7e504bc2a3f8f3e4181c7f7d53600: 'stock AH065_V0205.dat (V02-05)',
+  ecb7f23e335c3759a2c8b412ec23c0ea8de595b3d982d13f5e6a5894388ccf80: 'bundled DSP-FFT scope image (V02-05)',
+});
 const BLOCK_SIZE = 128;
 const XFER_CMD = 0x50;
 const XFER_ACK = 0x06;
@@ -78,15 +87,63 @@ function validateDSP(data) {
   throw new Error('missing DSP terminator');
 }
 
+export function parseBoardVersion(raw) {
+  const s = String(raw || '').trim().replace(/^v/i, '');
+  if (!/^\d{2}-\d{2}$/.test(s)) {
+    throw new Error(`Invalid board version "${raw}" (expected VV-RR, e.g. 02-05)`);
+  }
+  const major = Number(s.slice(0, 2));
+  const minor = Number(s.slice(3, 5));
+  return { major, minor, canonical: s };
+}
+
+export function compareBoardVersions(a, b) {
+  const pa = parseBoardVersion(a);
+  const pb = parseBoardVersion(b);
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
+  return 0;
+}
+
+export function checkBoardDowngrade(target, installedVersion, { imageVersion = '', imageSha256 = '' } = {}) {
+  const pubVer = PUBLIC_BOARD_VERSIONS[target];
+  if (!pubVer) throw new Error(`Unknown target "${target}"`);
+  let effectiveImage = pubVer;
+  if (String(imageVersion || '').trim() !== '') {
+    const parsedImg = parseBoardVersion(imageVersion);
+    if (target !== 'dsp' && parsedImg.canonical !== pubVer) {
+      throw new Error(`Image version V${parsedImg.canonical} does not match supported ${target.toUpperCase()} version V${pubVer}`);
+    }
+    effectiveImage = parsedImg.canonical;
+  }
+  const sha = String(imageSha256 || '').toLowerCase();
+  if (target === 'dsp' && sha && KNOWN_DSP_V0205_SHA256[sha] && compareBoardVersions(effectiveImage, '02-05') > 0) {
+    throw new Error(`Refusing DSP image version V${effectiveImage}: supplied file matches ${KNOWN_DSP_V0205_SHA256[sha]}, which is V02-05`);
+  }
+  if (String(installedVersion || '').trim() === '') return;
+  const installed = parseBoardVersion(installedVersion).canonical;
+  if (compareBoardVersions(installed, effectiveImage) > 0) {
+    if (target === 'dsp') {
+      throw new Error(
+        `Refusing DSP downgrade: installed DSP V${installed} is newer than the V${effectiveImage} image. ` +
+        `Flashing DSP V02-05 onto a radio with newer factory DSP (such as V02-08) locks front-panel buttons, VFO, S-meter, and RX/TX ` +
+        `until Yaesu Technical Support supplies a matching newer DSP image. Standard MAIN and PANEL mods never touch DSP.`,
+      );
+    }
+    throw new Error(`Refusing ${target.toUpperCase()} downgrade: installed firmware V${installed} is newer than the target V${effectiveImage} image`);
+  }
+}
+
 // Snapshot the final composition before any asynchronous work. The bytes we
 // hash are the same private copy sent to the writer and compared on readback.
 export async function prepareImage(target, opts) {
-  const { firmware, expected = '', dryRun, readback } = opts;
+  const { firmware, expected = '', dryRun, readback, installedVersion = '', imageVersion = '' } = opts;
   const ui = makeUI(opts.ui);
   if (readback && (dryRun || target === 'dsp'))
     throw new Error('Readback requires a real MAIN or PANEL write');
   if (!firmware) {
     if (!dryRun || expected !== '') throw new Error('Firmware required for image verification');
+    if (installedVersion || imageVersion) checkBoardDowngrade(target, installedVersion, { imageVersion });
     ui.log('Handshake only: no image supplied or checked.', 'dim');
     return;
   }
@@ -96,7 +153,9 @@ export async function prepareImage(target, opts) {
   const image = new Uint8Array(firmware);
   if (target === 'dsp') validateDSP(image);
   else validateImage(image, target);
-  const actual = target + ':' + await sha256hex(image);
+  const digest = await sha256hex(image);
+  if (installedVersion || imageVersion) checkBoardDowngrade(target, installedVersion, { imageVersion, imageSha256: digest });
+  const actual = target + ':' + digest;
   if (expected !== '' && expected.toLowerCase() !== actual)
     throw new Error('Target or SHA-256 mismatch: got ' + actual + '; expected BOARD:SHA256 for the final image');
   ui.log(expected ? 'Prepared image matches trusted SHA-256: ' + actual :

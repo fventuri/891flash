@@ -40,6 +40,22 @@ and hash. Keep the originals and record the versions. Back up settings
 separately because reinstalling firmware won’t restore them. Check [open issues](https://github.com/fventuri/891flash/issues)
 for your version, including target checks, erase timeouts and readback.
 
+### Check installed versions before flashing DSP
+
+Late-production FT-891 radios can ship with factory DSP firmware newer than
+Yaesu's latest public December 2022 download (`AH065_V0205.dat`, `V02-05`) —
+for example, factory **DSP `V02-08`** alongside `MAIN V01-10` and `LCD V01-01`.
+**Never flash `DSP V02-05` onto a radio with factory DSP newer than `V02-05`:**
+the radio will boot to the operating screen with front-panel buttons, VFO dial,
+S-meter, and RX/TX locked (and re-flashing Yaesu's December 2022 package
+reproduces the same lockup because it also writes `V02-05`; recovery requires
+obtaining the matching newer DSP file from Yaesu Technical Support).
+
+Standard MAIN and PANEL mods never touch DSP. Check Menu `18-01` (MAIN),
+`18-02` (DSP), and `18-03` (LCD) on the radio — or run the normal-mode CAT
+version check in the browser UI or `ft891flash --check-versions PORT` — before
+entering programming mode.
+
 ## Option A — browser
 
 1. Run `891flash.exe` on Windows or `./891flash` on macOS/Linux. The launcher
@@ -54,10 +70,15 @@ for your version, including target checks, erase timeouts and readback.
    target a board it won't modify that board. Check the patch count for
    your selected target; zero means stock only if you started with stock.
 4. Stop here to explore offline. To test communication, follow the
-   [connection checklist](#connecting-a-radio). Choose **Select port…**, select
-   the matching **Flash** target and leave **Dry run** checked before clicking
-   **Connect & Flash**. This skips image construction and the erase/write;
-   it does **not** test the selected patches.
+   [connection checklist](#connecting-a-radio). Choose **Select port…**, and
+   while the radio is still powered on in normal mode, optionally click
+   **Check installed versions (normal CAT)** to read `MAIN`, `PANEL`, and `DSP`
+   versions before entering programming mode. Any board reporting a version
+   newer than Yaesu's December 2022 package (such as factory `DSP V02-08`) is
+   hard-blocked from live writes. Live DSP writes also require either that CAT
+   check or explicitly confirming Menu `18-02 [DSP VERSION]` is `V02-05` or
+   older. Then enter programming mode, select the matching **Flash** target,
+   and leave **Dry run** checked before clicking **Connect & Flash**.
 
 Launcher options: `-port 9000` changes the port, `-no-open` suppresses automatic
 browser launch, and `-patches DIR` specifies the local patch directory.
@@ -155,7 +176,8 @@ commands. The CLI does **not** default to a dry run.
 
 ```sh
 ./ft891flash --list
-./ft891flash --main --dry-run /dev/ttyUSB0
+./ft891flash --check-versions /dev/ttyUSB0        # normal mode (read-only CAT)
+./ft891flash --main --dry-run /dev/ttyUSB0        # programming mode handshake
 ```
 
 **Before a real write**, confirm the dry run succeeded, recheck the board,
@@ -163,8 +185,14 @@ file and port, and repeat the correct entry procedure.
 Unchecking **Dry run** and clicking **Connect & Flash** authorizes a real
 write. The CLI equivalent for the example is
 `./ft891flash --main /dev/ttyUSB0 "$OUT/main-bandupdown.bin"`.
-For other boards use `--panel PORT panel.bin` or `--dsp PORT firmware.dat`
-with the matching files. Never interrupt power or USB during a write.
+For PANEL use `--panel PORT panel.bin`. For a live DSP write, pass
+`--installed-version` with the value read from Menu `18-02` or
+`--check-versions` — for example
+`./ft891flash --dsp --installed-version 02-05 PORT firmware.dat`. Passing
+`--installed-version` on `--main` or `--panel` also blocks board downgrades.
+Only if Yaesu Technical Support supplied a newer recovery `.dat` for a factory
+`V02-08` (or other `> V02-05`) radio, also pass `--image-version VV-RR`. Never
+interrupt power or USB during a write.
 
 On a timeout or unexpected response after a write starts, assume the board
 state is unknown. Don't retry blindly or proceed to the next board. Preserve
