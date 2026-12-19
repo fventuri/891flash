@@ -131,11 +131,14 @@ half-open `[from_hex, to_hex)` TSV format to track non-flash state:
   the scratch window starting at `0xFF8F00` and the DSP-FFT Scope buffers at
   `0xFF9100`–`0xFF9138` and `0xFF9140`–`0xFF9548`).
 - [`fram.tsv`](fram.tsv) — external FRAM (`MB85RS256A`, 32 KB) claimed by
-  patches for persistent settings (currently `0x5600`–`0x560E` for Per-Mode Soft
-  Keys).
+  patches for persistent settings, including Per-Mode Soft Keys and the
+  external patches below.
 
 When authoring a patch that uses scratch RAM or FRAM, check these ledgers before
 picking addresses and add your claimed ranges alongside your cave entry.
+For shared services, record the whole callback table or workspace once under
+its provider. An erased callback slot is reserved even when no client uses it.
+Clients still need entries for their own code and private state.
 
 ## Current allocations
 
