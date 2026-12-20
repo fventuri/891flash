@@ -346,9 +346,14 @@ function renderPatchInfo() {
       info.appendChild(d);
     }
   }
-  for (const [tname, entries] of byTarget.entries()) {
+  for (const tname of byTarget.keys()) {
+    const depEntries = st.selected.map((name) => {
+      const p = st.patches[name];
+      const hasTarget = Boolean((p.targets || {})[tname]);
+      return { patch: p, name: p.name || name, filename: name, target: tname, skipped: !hasTarget };
+    });
     try {
-      validatePatchDeps(entries);
+      validatePatchDeps(depEntries);
     } catch (e) {
       const warn = document.createElement('div');
       warn.className = 'err';
@@ -486,8 +491,8 @@ $('clear').addEventListener('click', () => { logEl.textContent = ''; $('bar').va
 
 async function buildImage(t) {
   const src = st.fw[t];
+  const hasRelevant = st.selected.some((nm) => st.patches[nm].targets[t]);
   const entries = st.selected
-    .filter((nm) => st.patches[nm].targets[t])
     .map((nm) => ({ patch: st.patches[nm], name: st.patches[nm].name || nm, filename: nm, target: t }));
   let image;
   if (t === 'dsp') {
@@ -500,7 +505,7 @@ async function buildImage(t) {
     image = dec.image;
   }
   if (t !== 'dsp' && image.length !== FIRMWARE_SIZE) throw new Error(`${t} image is ${image.length} bytes, expected ${FIRMWARE_SIZE}`);
-  if (entries.length) {
+  if (hasRelevant) {
     const { image: patched, applied } = await applyPatches(image, entries);
     for (const a of applied) log(`applied "${a.name}" → ${t}, running ${a.resultHash.slice(0, 16)}…`, 'ok');
     image = patched;
