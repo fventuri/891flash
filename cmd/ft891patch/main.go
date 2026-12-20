@@ -20,6 +20,7 @@ package main
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -48,7 +49,13 @@ func (s *stringList) Set(v string) error {
 
 func today() string { return time.Now().Format("2006/01/02") }
 
-const imageSize = 0x60000 // 384 KB flash address space (0xFF = erased)
+const (
+	imageSize                  = 0x60000 // 384 KB flash address space (0xFF = erased)
+	dspL2Start          uint64 = 0x11800000
+	dspL2ReservedLowEnd uint64 = 0x11802000 // l2_unloaded_low [0x11800000, 0x11802000): SBL/reset-stub low 8 KiB
+	dspL2End            uint64 = 0x11840000
+	dspSafeMaxBytes            = 0x30000 // 192 KiB (3 x 64 KiB SPI flash sectors; ft891_eq HW-proven at 144,628 B)
+)
 
 // 43-byte stream-cipher table (VA 0x496c28 in YFSW023.exe).
 var cipherTable = []byte{
@@ -65,36 +72,47 @@ var cipherTable = []byte{
 // ---------------------------------------------------------------------------
 
 type Region struct {
-	Offset string `json:"offset"`           // e.g. "0x1c883"
+	Offset string `json:"offset"`           // e.g. "0x1c883" (flat/dat) or L2 VA "0x1180eb24" (dat-l2)
 	Hex    string `json:"hex"`              // replacement bytes, lowercase hex
 	Expect string `json:"expect,omitempty"` // original bytes this overwrites (optional)
+}
+
+type DSPSection struct {
+	Address string `json:"address"` // 0x-prefixed L2 virtual address (4-byte aligned)
+	Hex     string `json:"hex"`     // section payload bytes, lowercase hex (4-byte aligned length)
 }
 
 type Target struct {
 	BaseName     string `json:"base_name"`
 	BaseSize     int    `json:"base_size"`
 	BaseSHA256   string `json:"base_sha256"`
-	ResultSHA256 string `json:"result_sha256"`
+	ResultSHA256 string `json:"result_sha256,omitempty"`
 	// Format selects the image container:
-	//   "" / "flat" — a fixed 0x60000 MAIN/PANEL flash image (.bin or .SFL).
-	//   "dat"       — a variable-length TI DSP boot table (AH065_V0205.dat) that a
-	//                 patch may GROW. Its length+checksum header bytes (offsets
-	//                 0x00/0x04) are carried as ordinary regions, and any bytes
-	//                 appended past base_size live in a single region at
-	//                 offset==base_size — so the tool needs no DSP-checksum logic.
-	Format     string   `json:"format,omitempty"`
-	ResultSize int      `json:"result_size,omitempty"` // dat only: file length after patching
-	Regions    []Region `json:"regions"`
+	//   ""       — a fixed 0x60000 MAIN/PANEL flash image (.bin or .SFL).
+	//   "dat"    — legacy raw-offset TI DSP boot table (AH065_V0205.dat),
+	//              transparently lifted to L2 address space for composition/stacking.
+	//   "dat-l2" — L2-addressed TI DSP boot table patch: `regions` patch stock
+	//              sections by L2 virtual address and `sections` append new 4-byte-
+	//              aligned L2 load records; header length/checksum and terminator
+	//              are re-synthesized automatically.
+	Format        string          `json:"format,omitempty"`
+	ResultSize    int             `json:"result_size,omitempty"` // legacy dat only: file length after patching
+	DSPRelease    json.RawMessage `json:"dsp_release,omitempty"`
+	HardwareGuard json.RawMessage `json:"hardware_guard,omitempty"`
+	Sections      []DSPSection    `json:"sections,omitempty"` // dat-l2 only: appended L2 load sections
+	Regions       []Region        `json:"regions,omitempty"`
 }
 
 type PatchFile struct {
-	ID        string            `json:"id,omitempty"`
-	Name      string            `json:"name"`
-	Version   string            `json:"version"`
-	Note      string            `json:"note"`
-	Requires  []string          `json:"requires,omitempty"`
-	Conflicts []string          `json:"conflicts,omitempty"`
-	Targets   map[string]Target `json:"targets"`
+	ID            string            `json:"id,omitempty"`
+	Name          string            `json:"name"`
+	Version       string            `json:"version"`
+	Note          string            `json:"note"`
+	Requires      []string          `json:"requires,omitempty"`
+	Conflicts     []string          `json:"conflicts,omitempty"`
+	DSPRelease    json.RawMessage   `json:"dsp_release,omitempty"`
+	HardwareGuard json.RawMessage   `json:"hardware_guard,omitempty"`
+	Targets       map[string]Target `json:"targets"`
 }
 
 // ---------------------------------------------------------------------------
@@ -460,6 +478,407 @@ func regionBytes(regions []Region) int {
 	return total
 }
 
+// ---------------------------------------------------------------------------
+// DSP TI boot-table (.dat) parser, serializer and L2-space composer
+// ---------------------------------------------------------------------------
+
+func isDSPFormat(format string) bool {
+	return format == "dat" || format == "dat-l2"
+}
+
+func parseHexUint32(raw string) (uint32, error) {
+	if !strings.HasPrefix(raw, "0x") && !strings.HasPrefix(raw, "0X") {
+		return 0, fmt.Errorf("address %q must use 0x-prefixed hex", raw)
+	}
+	v, err := strconv.ParseUint(raw[2:], 16, 32)
+	if err != nil {
+		return 0, fmt.Errorf("bad address %q: %w", raw, err)
+	}
+	return uint32(v), nil
+}
+
+type dspSection struct {
+	addr    uint32
+	data    []byte
+	fileOff int // payload byte offset in original .dat (for legacy dat expect tracking)
+}
+
+type dspImage struct {
+	entry    uint32
+	sections []dspSection
+}
+
+type l2Range struct{ start, end uint64 }
+
+type dspL2Edit struct {
+	addr      uint32
+	data      []byte
+	expect    []byte
+	hasExpect bool
+}
+
+type normalizedDSPPatch struct {
+	inPlaceEdits []dspL2Edit
+	newSections  []dspSection
+}
+
+// parseDSP validates and parses a TI boot-table DSP .dat image:
+//   - 12-byte little-endian header: [total_len, sum(raw[8:]), entry]
+//   - sequence of 4-byte-aligned L2 [0x11800000, 0x11840000) non-overlapping load records
+//   - 4-byte 0x00000000 terminator at exact EOF
+//   - entry point inside a loaded section
+func parseDSP(raw []byte) (*dspImage, error) {
+	if len(raw) < 16 {
+		return nil, fmt.Errorf("invalid DSP .dat length (%d bytes)", len(raw))
+	}
+	totalLen := binary.LittleEndian.Uint32(raw[0:4])
+	if uint64(totalLen) != uint64(len(raw)) {
+		return nil, fmt.Errorf("invalid DSP .dat length: header says %d, file is %d", totalLen, len(raw))
+	}
+	wantSum := binary.LittleEndian.Uint32(raw[4:8])
+	gotSum := imageSum(raw[8:])
+	if wantSum != gotSum {
+		return nil, fmt.Errorf("DSP .dat checksum mismatch: header 0x%08x, computed 0x%08x", wantSum, gotSum)
+	}
+	entry := binary.LittleEndian.Uint32(raw[8:12])
+	if entry == 0 || entry == 0xffffffff {
+		return nil, fmt.Errorf("invalid DSP entry point 0x%08x", entry)
+	}
+
+	var sections []dspSection
+	var occupied []l2Range
+	entryLoaded := false
+	for off := 12; off+4 <= len(raw); {
+		size := binary.LittleEndian.Uint32(raw[off : off+4])
+		if size == 0 {
+			if off+4 != len(raw) {
+				return nil, fmt.Errorf("trailing data after DSP terminator at offset 0x%x", off)
+			}
+			if !entryLoaded {
+				return nil, fmt.Errorf("DSP entry point 0x%08x is not inside any loaded section", entry)
+			}
+			return &dspImage{entry: entry, sections: sections}, nil
+		}
+		if off+8 > len(raw) || uint64(size) > uint64(len(raw)-(off+8)) {
+			return nil, fmt.Errorf("truncated DSP section at offset 0x%x", off)
+		}
+		addr := binary.LittleEndian.Uint32(raw[off+4 : off+8])
+		if addr%4 != 0 || size%4 != 0 {
+			return nil, fmt.Errorf("unaligned DSP section at 0x%08x (size 0x%x)", addr, size)
+		}
+		start := uint64(addr)
+		end := start + uint64(size)
+		if start < dspL2Start || end > dspL2End {
+			return nil, fmt.Errorf("DSP section [0x%08x, 0x%x) outside L2 RAM [0x%08x, 0x%08x)", addr, end, dspL2Start, dspL2End)
+		}
+		if start < dspL2ReservedLowEnd {
+			return nil, fmt.Errorf("DSP section [0x%08x, 0x%x) overlaps reserved l2_unloaded_low [0x%08x, 0x%08x) (SBL/reset-stub low 8 KiB)", addr, end, dspL2Start, dspL2ReservedLowEnd)
+		}
+		for _, prev := range occupied {
+			if start < prev.end && end > prev.start {
+				return nil, fmt.Errorf("overlapping DSP sections [0x%08x, 0x%x) and [0x%08x, 0x%x)", addr, end, prev.start, prev.end)
+			}
+		}
+		occupied = append(occupied, l2Range{start, end})
+		if uint64(entry) >= start && uint64(entry) < end {
+			entryLoaded = true
+		}
+		data := append([]byte(nil), raw[off+8:off+8+int(size)]...)
+		sections = append(sections, dspSection{addr: addr, data: data, fileOff: off + 8})
+		off += 8 + int(size)
+	}
+	return nil, fmt.Errorf("missing DSP terminator")
+}
+
+func serializeDSP(entry uint32, sections []dspSection) []byte {
+	totalLen := 12 + 4
+	for _, s := range sections {
+		totalLen += 8 + len(s.data)
+	}
+	out := make([]byte, totalLen)
+	binary.LittleEndian.PutUint32(out[0:4], uint32(totalLen))
+	binary.LittleEndian.PutUint32(out[8:12], entry)
+	off := 12
+	for _, s := range sections {
+		binary.LittleEndian.PutUint32(out[off:off+4], uint32(len(s.data)))
+		binary.LittleEndian.PutUint32(out[off+4:off+8], s.addr)
+		copy(out[off+8:], s.data)
+		off += 8 + len(s.data)
+	}
+	binary.LittleEndian.PutUint32(out[off:off+4], 0)
+	binary.LittleEndian.PutUint32(out[4:8], imageSum(out[8:]))
+	return out
+}
+
+func findContainingSection(sections []dspSection, addr uint32, size int) int {
+	start := uint64(addr)
+	end := start + uint64(size)
+	for i, s := range sections {
+		sStart := uint64(s.addr)
+		sEnd := sStart + uint64(len(s.data))
+		if start >= sStart && end <= sEnd {
+			return i
+		}
+	}
+	return -1
+}
+
+func normalizeDSPPatch(stockDat []byte, stock *dspImage, t *Target, label string) (normalizedDSPPatch, error) {
+	pre := ""
+	if label != "" {
+		pre = label + ": "
+	}
+	switch t.Format {
+	case "dat-l2":
+		var out normalizedDSPPatch
+		for _, r := range t.Regions {
+			addr, err := parseHexUint32(r.Offset)
+			if err != nil {
+				return normalizedDSPPatch{}, fmt.Errorf("%s%w", pre, err)
+			}
+			data, err := hex.DecodeString(strings.TrimSpace(r.Hex))
+			if err != nil || len(data) == 0 {
+				return normalizedDSPPatch{}, fmt.Errorf("%sbad hex at %s", pre, r.Offset)
+			}
+			if findContainingSection(stock.sections, addr, len(data)) < 0 {
+				return normalizedDSPPatch{}, fmt.Errorf("%sregion at %s (%d bytes) does not fall within a single stock DSP section", pre, r.Offset, len(data))
+			}
+			edit := dspL2Edit{addr: addr, data: data}
+			if r.Expect != "" {
+				exp, err := hex.DecodeString(strings.TrimSpace(r.Expect))
+				if err != nil {
+					return normalizedDSPPatch{}, fmt.Errorf("%sbad expect hex at %s: %w", pre, r.Offset, err)
+				}
+				if len(exp) != len(data) {
+					return normalizedDSPPatch{}, fmt.Errorf("%sregion at %s: expect is %d bytes but hex is %d", pre, r.Offset, len(exp), len(data))
+				}
+				edit.expect = exp
+				edit.hasExpect = true
+			}
+			out.inPlaceEdits = append(out.inPlaceEdits, edit)
+		}
+		for _, sec := range t.Sections {
+			addr, err := parseHexUint32(sec.Address)
+			if err != nil {
+				return normalizedDSPPatch{}, fmt.Errorf("%s%w", pre, err)
+			}
+			data, err := hex.DecodeString(strings.TrimSpace(sec.Hex))
+			if err != nil || len(data) == 0 {
+				return normalizedDSPPatch{}, fmt.Errorf("%sbad section hex at %s", pre, sec.Address)
+			}
+			if addr%4 != 0 || len(data)%4 != 0 {
+				return normalizedDSPPatch{}, fmt.Errorf("%ssection at %s (%d bytes) must be 4-byte aligned", pre, sec.Address, len(data))
+			}
+			start := uint64(addr)
+			end := start + uint64(len(data))
+			if start < dspL2Start || end > dspL2End {
+				return normalizedDSPPatch{}, fmt.Errorf("%ssection [0x%08x, 0x%x) outside L2 RAM [0x%08x, 0x%08x)", pre, addr, end, dspL2Start, dspL2End)
+			}
+			if start < dspL2ReservedLowEnd {
+				return normalizedDSPPatch{}, fmt.Errorf("%ssection [0x%08x, 0x%x) overlaps reserved l2_unloaded_low [0x%08x, 0x%08x) (SBL/reset-stub low 8 KiB)", pre, addr, end, dspL2Start, dspL2ReservedLowEnd)
+			}
+			for _, s := range stock.sections {
+				sStart := uint64(s.addr)
+				sEnd := sStart + uint64(len(s.data))
+				if start < sEnd && end > sStart {
+					return normalizedDSPPatch{}, fmt.Errorf("%ssection [0x%08x, 0x%x) overlaps stock DSP section [0x%08x, 0x%x)", pre, addr, end, sStart, sEnd)
+				}
+			}
+			out.newSections = append(out.newSections, dspSection{addr: addr, data: data})
+		}
+		return out, nil
+
+	case "dat":
+		buf := append([]byte(nil), stockDat...)
+		baseSize := len(stockDat)
+		if t.ResultSize != 0 && t.ResultSize != baseSize {
+			if t.ResultSize < baseSize || t.ResultSize-baseSize > regionBytes(t.Regions) {
+				return normalizedDSPPatch{}, fmt.Errorf("%sinvalid DSP result size %d", pre, t.ResultSize)
+			}
+			buf = append(buf, make([]byte, t.ResultSize-baseSize)...)
+		}
+		var rawWritten []byteRange
+		if err := applyRegions(buf, t.Regions, &rawWritten, false, label); err != nil {
+			return normalizedDSPPatch{}, err
+		}
+		if t.ResultSHA256 != "" {
+			if got := sha256hex(buf); got != t.ResultSHA256 {
+				return normalizedDSPPatch{}, fmt.Errorf("%spost-patch checksum mismatch: expected %s, got %s", pre, t.ResultSHA256, got)
+			}
+		}
+		hasExpectAt := make([]bool, baseSize)
+		for _, r := range t.Regions {
+			if r.Expect == "" {
+				continue
+			}
+			off, err := strconv.ParseUint(r.Offset[2:], 16, 63)
+			if err != nil {
+				continue
+			}
+			n := len(strings.TrimSpace(r.Hex)) / 2
+			end := int(off) + n
+			if end > baseSize {
+				end = baseSize
+			}
+			for p := int(off); p < end; p++ {
+				hasExpectAt[p] = true
+			}
+		}
+		mod, err := parseDSP(buf)
+		if err != nil {
+			return normalizedDSPPatch{}, fmt.Errorf("%slifted DSP image is invalid: %w", pre, err)
+		}
+		if mod.entry != stock.entry {
+			return normalizedDSPPatch{}, fmt.Errorf("%slegacy dat patch modifies DSP entry point (0x%08x -> 0x%08x)", pre, stock.entry, mod.entry)
+		}
+		if len(mod.sections) < len(stock.sections) {
+			return normalizedDSPPatch{}, fmt.Errorf("%slegacy dat patch removes stock DSP sections", pre)
+		}
+		var out normalizedDSPPatch
+		for k, sStock := range stock.sections {
+			sMod := mod.sections[k]
+			if sMod.addr != sStock.addr || len(sMod.data) != len(sStock.data) {
+				return normalizedDSPPatch{}, fmt.Errorf("%slegacy dat patch alters stock DSP section %d layout", pre, k)
+			}
+			i := 0
+			for i < len(sStock.data) {
+				if sStock.data[i] != sMod.data[i] {
+					expFlag := hasExpectAt[sStock.fileOff+i]
+					j := i + 1
+					for j < len(sStock.data) && sStock.data[j] != sMod.data[j] && hasExpectAt[sStock.fileOff+j] == expFlag {
+						j++
+					}
+					edit := dspL2Edit{
+						addr:      sStock.addr + uint32(i),
+						data:      append([]byte(nil), sMod.data[i:j]...),
+						hasExpect: expFlag,
+					}
+					if expFlag {
+						edit.expect = append([]byte(nil), sStock.data[i:j]...)
+					}
+					out.inPlaceEdits = append(out.inPlaceEdits, edit)
+					i = j
+				} else {
+					i++
+				}
+			}
+		}
+		for k := len(stock.sections); k < len(mod.sections); k++ {
+			s := mod.sections[k]
+			out.newSections = append(out.newSections, dspSection{
+				addr: s.addr,
+				data: append([]byte(nil), s.data...),
+			})
+		}
+		return out, nil
+	default:
+		return normalizedDSPPatch{}, fmt.Errorf("%sunsupported DSP patch format %q", pre, t.Format)
+	}
+}
+
+type loadedPatch struct {
+	path, label string
+	target      *Target
+}
+
+func composeDSP(stockDat []byte, loaded []loadedPatch, tgt string, allowOversize bool) ([]byte, string, error) {
+	// Stage 1: Parse pristine stock .dat.
+	stock, err := parseDSP(stockDat)
+	if err != nil {
+		return nil, "", fmt.Errorf("invalid stock DSP .dat: %w", err)
+	}
+
+	workingStock := make([]dspSection, len(stock.sections))
+	occupiedSections := make([]l2Range, 0, len(stock.sections))
+	for i, s := range stock.sections {
+		workingStock[i] = dspSection{
+			addr:    s.addr,
+			data:    append([]byte(nil), s.data...),
+			fileOff: s.fileOff,
+		}
+		start := uint64(s.addr)
+		occupiedSections = append(occupiedSections, l2Range{start, start + uint64(len(s.data))})
+	}
+
+	var writtenL2 []l2Range
+	var appendedSections []dspSection
+	var out []byte
+	var resultHash string
+
+	// Stages 2 & 3: Normalize each patch into L2 edits + new sections, then compose.
+	for i, lp := range loaded {
+		norm, err := normalizeDSPPatch(stockDat, stock, lp.target, lp.label)
+		if err != nil {
+			return nil, "", err
+		}
+		pre := ""
+		if lp.label != "" {
+			pre = lp.label + ": "
+		}
+		requireExpect := i > 0
+		for _, edit := range norm.inPlaceEdits {
+			secIdx := findContainingSection(workingStock, edit.addr, len(edit.data))
+			if secIdx < 0 {
+				return nil, "", fmt.Errorf("%sL2 region at 0x%08x (%d bytes) is out of range", pre, edit.addr, len(edit.data))
+			}
+			sec := &workingStock[secIdx]
+			rel := int(edit.addr - sec.addr)
+			if edit.hasExpect {
+				for b := range edit.expect {
+					if sec.data[rel+b] != edit.expect[b] {
+						return nil, "", fmt.Errorf("%sL2 region at 0x%08x byte +%d: image has 0x%02x, patch expected 0x%02x "+
+							"(wrong firmware version, or a conflicting patch already wrote here)", pre, edit.addr, b, sec.data[rel+b], edit.expect[b])
+					}
+				}
+			} else if requireExpect {
+				return nil, "", fmt.Errorf("%sL2 region at 0x%08x has no \"expect\" bytes, so it can't be safely stacked onto an already-patched image", pre, edit.addr)
+			}
+			start := uint64(edit.addr)
+			end := start + uint64(len(edit.data))
+			for _, w := range writtenL2 {
+				if start < w.end && end > w.start {
+					return nil, "", fmt.Errorf("%sL2 region at 0x%08x (…0x%08x) overlaps a range already patched (0x%08x…0x%08x) — these patches conflict",
+						pre, edit.addr, end, w.start, w.end)
+				}
+			}
+			writtenL2 = append(writtenL2, l2Range{start, end})
+			copy(sec.data[rel:], edit.data)
+		}
+		for _, sec := range norm.newSections {
+			start := uint64(sec.addr)
+			end := start + uint64(len(sec.data))
+			for _, occ := range occupiedSections {
+				if start < occ.end && end > occ.start {
+					return nil, "", fmt.Errorf("%sL2 section at 0x%08x (…0x%08x) overlaps an existing DSP section (0x%08x…0x%08x) — these patches conflict",
+						pre, sec.addr, end, occ.start, occ.end)
+				}
+			}
+			occupiedSections = append(occupiedSections, l2Range{start, end})
+			appendedSections = append(appendedSections, sec)
+		}
+
+		allSections := make([]dspSection, 0, len(workingStock)+len(appendedSections))
+		allSections = append(allSections, workingStock...)
+		allSections = append(allSections, appendedSections...)
+		out = serializeDSP(stock.entry, allSections)
+		resultHash = sha256hex(out)
+		fmt.Printf("  applied %-28s target %q  -> %s\n", filepath.Base(lp.path), tgt, resultHash[:16]+"…")
+	}
+
+	// Stage 4: Safe ceiling check, round-trip parse validation, and single-patch hash check.
+	if len(out) > dspSafeMaxBytes && !allowOversize {
+		return nil, "", fmt.Errorf("DSP output image is %d bytes (0x%x), exceeding the 192 KiB (0x%x, 3-sector) hardware-proven ceiling by %d bytes (pass -allow-oversize-dsp to override)",
+			len(out), len(out), dspSafeMaxBytes, len(out)-dspSafeMaxBytes)
+	}
+	if _, err := parseDSP(out); err != nil {
+		return nil, "", fmt.Errorf("internal error: composed DSP .dat failed validation: %w", err)
+	}
+	if len(loaded) == 1 && loaded[0].target.ResultSHA256 != "" && loaded[0].target.ResultSHA256 != resultHash {
+		return nil, "", fmt.Errorf("post-patch checksum mismatch for target %q: expected %s, got %s", tgt, loaded[0].target.ResultSHA256, resultHash)
+	}
+	return out, resultHash, nil
+}
+
 // selectTarget picks the patch target whose base_sha256 matches the image.
 func selectTarget(pf *PatchFile, baseHash, override string) (string, *Target, error) {
 	if override != "" {
@@ -528,13 +947,15 @@ func detectType(path, override string) (string, error) {
 
 func cmdPatch(args []string) error {
 	var inPath, outPath, typeOverride, targetOverride string
+	var allowOversizeDSP bool
 	var patchPaths stringList
 	fs := newFlags("patch")
-	fs.StringVar(&inPath, "in", "", "input firmware file (.bin or .SFL)")
+	fs.StringVar(&inPath, "in", "", "input firmware file (.bin, .SFL or .dat)")
 	fs.Var(&patchPaths, "patch", "patch JSON file (repeat -patch to stack several)")
 	fs.StringVar(&outPath, "out", "", "output file (defaults next to input with _patched suffix)")
-	fs.StringVar(&typeOverride, "type", "", "force input type: bin|sfl")
-	fs.StringVar(&targetOverride, "target", "", "select patch target (e.g. main|panel); default: auto by hash")
+	fs.StringVar(&typeOverride, "type", "", "force input type: bin|sfl|dat")
+	fs.StringVar(&targetOverride, "target", "", "select patch target (e.g. main|panel|dsp); default: auto by hash")
+	fs.BoolVar(&allowOversizeDSP, "allow-oversize-dsp", false, "allow DSP .dat output larger than the 192 KiB (0x30000) 3-sector ceiling")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -572,10 +993,6 @@ func cmdPatch(args []string) error {
 
 	// Select and validate against the original image, then check dependencies
 	// across the selected board before applying any regions.
-	type loadedPatch struct {
-		path, label string
-		target      *Target
-	}
 	var loaded []loadedPatch
 	var deps []patchDepEntry
 	baseSize := len(image)
@@ -606,7 +1023,7 @@ func cmdPatch(args []string) error {
 		if t.BaseSize != baseSize {
 			return fmt.Errorf("target %q: expected base size %d, got %d", name, t.BaseSize, baseSize)
 		}
-		if (ftype == "dat") != (t.Format == "dat") || (t.Format != "" && t.Format != "dat") {
+		if (ftype == "dat") != isDSPFormat(t.Format) || (t.Format != "" && !isDSPFormat(t.Format)) {
 			return fmt.Errorf("invalid patch format %q for %s", t.Format, ftype)
 		}
 		label := patchLabel(pf, pp)
@@ -623,30 +1040,26 @@ func cmdPatch(args []string) error {
 		return err
 	}
 
-	var written []byteRange
 	var resultHash string
-	for i, lp := range loaded {
-		t := lp.target
-		if t.Format == "dat" {
-			if i != 0 {
-				return fmt.Errorf("cannot stack DSP patches")
-			}
-			if t.ResultSize != 0 && t.ResultSize != baseSize {
-				if t.ResultSize < baseSize || t.ResultSize-baseSize > regionBytes(t.Regions) {
-					return fmt.Errorf("invalid DSP result size %d", t.ResultSize)
-				}
-				image = append(image, make([]byte, t.ResultSize-baseSize)...)
-			}
-		}
-		if err := applyRegions(image, t.Regions, &written, i > 0, lp.label); err != nil {
+	if ftype == "dat" {
+		image, resultHash, err = composeDSP(image, loaded, tgt, allowOversizeDSP)
+		if err != nil {
 			return err
 		}
-		resultHash = sha256hex(image)
-		// Skipped boards do not turn a single applied patch into a stack.
-		if len(loaded) == 1 && t.ResultSHA256 != "" && t.ResultSHA256 != resultHash {
-			return fmt.Errorf("post-patch checksum mismatch for target %q: expected %s, got %s", tgt, t.ResultSHA256, resultHash)
+	} else {
+		var written []byteRange
+		for i, lp := range loaded {
+			t := lp.target
+			if err := applyRegions(image, t.Regions, &written, i > 0, lp.label); err != nil {
+				return err
+			}
+			resultHash = sha256hex(image)
+			// Skipped boards do not turn a single applied patch into a stack.
+			if len(loaded) == 1 && t.ResultSHA256 != "" && t.ResultSHA256 != resultHash {
+				return fmt.Errorf("post-patch checksum mismatch for target %q: expected %s, got %s", tgt, t.ResultSHA256, resultHash)
+			}
+			fmt.Printf("  applied %-28s target %q  -> %s\n", filepath.Base(lp.path), tgt, resultHash[:16]+"…")
 		}
-		fmt.Printf("  applied %-28s target %q  -> %s\n", filepath.Base(lp.path), tgt, resultHash[:16]+"…")
 	}
 
 	if outPath == "" {
@@ -871,7 +1284,7 @@ func cmdMake(args []string) error {
 	fs.StringVar(&outPath, "patch", "", "patch JSON to create or update")
 	fs.StringVar(&label, "label", "", "target label, e.g. main|panel|dsp")
 	fs.StringVar(&baseName, "base-name", "", "base_name field (default: baseline filename)")
-	fs.StringVar(&format, "format", "", "image format: flat (0x60000 .bin/.SFL, default) or dat (variable-length DSP .dat)")
+	fs.StringVar(&format, "format", "", "image format: flat (0x60000 .bin/.SFL, default), dat (legacy raw DSP .dat), or dat-l2 (stackable L2-addressed DSP .dat)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -921,6 +1334,66 @@ func cmdMake(args []string) error {
 			ResultSize:   len(modRaw),
 			Regions:      regions,
 		}
+	case "dat-l2":
+		baseDSP, err := parseDSP(baseRaw)
+		if err != nil {
+			return fmt.Errorf("invalid base DSP .dat: %w", err)
+		}
+		modDSP, err := parseDSP(modRaw)
+		if err != nil {
+			return fmt.Errorf("invalid modified DSP .dat: %w", err)
+		}
+		if modDSP.entry != baseDSP.entry {
+			return fmt.Errorf("dat-l2 does not support changing DSP entry point (0x%08x -> 0x%08x)", baseDSP.entry, modDSP.entry)
+		}
+		if len(modDSP.sections) < len(baseDSP.sections) {
+			return fmt.Errorf("dat-l2 does not support removing stock DSP sections")
+		}
+		var regions []Region
+		for k, sBase := range baseDSP.sections {
+			sMod := modDSP.sections[k]
+			if sMod.addr != sBase.addr || len(sMod.data) != len(sBase.data) {
+				return fmt.Errorf("dat-l2 requires stock DSP section %d address and size to remain unchanged", k)
+			}
+			i := 0
+			for i < len(sBase.data) {
+				if sBase.data[i] != sMod.data[i] {
+					j := i + 1
+					for j < len(sBase.data) && sBase.data[j] != sMod.data[j] {
+						j++
+					}
+					regions = append(regions, Region{
+						Offset: fmt.Sprintf("0x%x", uint64(sBase.addr)+uint64(i)),
+						Expect: hex.EncodeToString(sBase.data[i:j]),
+						Hex:    hex.EncodeToString(sMod.data[i:j]),
+					})
+					i = j
+				} else {
+					i++
+				}
+			}
+		}
+		var sections []DSPSection
+		for k := len(baseDSP.sections); k < len(modDSP.sections); k++ {
+			s := modDSP.sections[k]
+			sections = append(sections, DSPSection{
+				Address: fmt.Sprintf("0x%x", s.addr),
+				Hex:     hex.EncodeToString(s.data),
+			})
+		}
+		if len(modRaw) > dspSafeMaxBytes {
+			fmt.Fprintf(os.Stderr, "warning: modified DSP image is %d bytes (0x%x), exceeding the 192 KiB (0x%x, 3-sector) hardware-proven ceiling\n",
+				len(modRaw), len(modRaw), dspSafeMaxBytes)
+		}
+		target = Target{
+			BaseName:     baseName,
+			BaseSize:     len(baseRaw),
+			BaseSHA256:   sha256hex(baseRaw),
+			ResultSHA256: sha256hex(modRaw),
+			Format:       "dat-l2",
+			Sections:     sections,
+			Regions:      regions,
+		}
 	case "flat":
 		base, err := padImage(baseRaw)
 		if err != nil {
@@ -938,7 +1411,7 @@ func cmdMake(args []string) error {
 			Regions:      diffRegions(base, mod),
 		}
 	default:
-		return fmt.Errorf("-format must be flat or dat")
+		return fmt.Errorf("-format must be flat, dat or dat-l2")
 	}
 
 	// Load or start the patch file, preserving any other target.
@@ -967,7 +1440,14 @@ func cmdMake(args []string) error {
 	for _, r := range target.Regions {
 		nb += len(r.Hex) / 2
 	}
-	fmt.Printf("Wrote target %q (%s) to %s: %d regions, %d bytes changed\n", label, format, outPath, len(target.Regions), nb)
+	for _, s := range target.Sections {
+		nb += len(s.Hex) / 2
+	}
+	if len(target.Sections) > 0 {
+		fmt.Printf("Wrote target %q (%s) to %s: %d sections, %d regions, %d bytes changed\n", label, format, outPath, len(target.Sections), len(target.Regions), nb)
+	} else {
+		fmt.Printf("Wrote target %q (%s) to %s: %d regions, %d bytes changed\n", label, format, outPath, len(target.Regions), nb)
+	}
 	return nil
 }
 
@@ -1027,19 +1507,20 @@ func usage() {
 	fmt.Fprint(os.Stderr, `ft891patch - apply a JSON firmware patch to an FT-891 .bin, .SFL or DSP .dat
 
 Usage:
-  ft891patch patch  -patch p.json [-patch q.json ...] -in FILE(.bin|.SFL|.dat) [-out FILE] [-target main|panel|dsp] [-type bin|sfl|dat]
+  ft891patch patch  -patch p.json [-patch q.json ...] -in FILE(.bin|.SFL|.dat) [-out FILE] [-target main|panel|dsp] [-type bin|sfl|dat] [-allow-oversize-dsp]
   ft891patch decode -in FILE.SFL  [-out FILE.bin]
   ft891patch encode -in FILE.bin  [-out FILE.SFL] [-firm V0110] [-rcode YR] [-date YYYY/MM/DD]
-  ft891patch make   -base ORIG -mod MOD -patch p.json -label main|panel|dsp [-format flat|dat] [-base-name NAME]
+  ft891patch make   -base ORIG -mod MOD -patch p.json -label main|panel|dsp [-format flat|dat|dat-l2] [-base-name NAME]
 
 'patch' auto-detects the file type (.bin / .SFL / DSP .dat) and auto-selects the
 matching target by the base image's SHA-256. For an .SFL it decodes, patches, and
-re-encodes a valid SFL (checksum refreshed) that YFSW023 will accept. A DSP .dat
-target may GROW (the FFT-scope cave is appended); its length/checksum header bytes
-are carried in the patch, so no Yaesu code and no checksum math are needed. Repeat
--patch to STACK several independent flat patches onto one image (applied in order;
+re-encodes a valid SFL (checksum refreshed) that YFSW023 will accept. DSP .dat
+patches ("dat-l2" and legacy "dat") are composed in DSP L2 address space with the
+boot-table length, checksum and terminator re-synthesized automatically, allowing
+independent DSP mods to stack up to the 192 KiB (3-sector) hardware-proven ceiling.
+Repeat -patch to STACK several independent patches onto one image (applied in order;
 each is checked against the bytes it expects, and patches that touch the same bytes
-are rejected as a conflict). Apply only to firmware you obtained yourself; the patch
-carries no Yaesu code.
+or L2 sections are rejected as a conflict). Apply only to firmware you obtained
+yourself; the patch carries no Yaesu code.
 `)
 }

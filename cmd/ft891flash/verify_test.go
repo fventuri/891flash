@@ -44,6 +44,22 @@ func TestPreparedDigest(t *testing.T) {
 	if _, err := prepareImage(path, "main", "main:"+digest); err == nil {
 		t.Fatal("accepted altered image with same vector")
 	}
+
+	// DSP prepareImage enforces the 192 KiB ceiling by default and respects allowOversizeDSP.
+	dspPath := filepath.Join(t.TempDir(), "oversize.dat")
+	oversize := makeTestDSP(0x11802000, []struct {
+		addr uint32
+		size int
+	}{{0x11802000, dspSafeMaxBytes - 20}})
+	if err := os.WriteFile(dspPath, oversize, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareImage(dspPath, "dsp", ""); err == nil || !strings.Contains(err.Error(), "192 KiB") {
+		t.Fatalf("prepareImage accepted oversize DSP by default: %v", err)
+	}
+	if got, err := prepareImageWithOptions(dspPath, "dsp", "", true); err != nil || !bytes.Equal(got, oversize) {
+		t.Fatalf("prepareImageWithOptions(allowOversize=true) failed: %v", err)
+	}
 }
 
 // The simulated device deliberately fragments reads. Validate every command,
