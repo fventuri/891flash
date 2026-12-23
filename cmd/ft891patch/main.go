@@ -588,6 +588,13 @@ func cmdPatch(args []string) error {
 		if tgt != "" && len(patchPaths) > 1 {
 			if _, ok := pf.Targets[tgt]; !ok {
 				fmt.Printf("  skipping %s: no target %q (has %s)\n", filepath.Base(pp), tgt, targetNames(pf))
+				// Still record it as part of the declared build set so requires/conflicts
+				// are honored on every board (e.g. a main-only prerequisite of a patch whose
+				// panel/dsp targets are being applied here).
+				deps = append(deps, patchDepEntry{
+					id: patchID(pf, pp), label: patchLabel(pf, pp),
+					requires: pf.Requires, conflicts: pf.Conflicts, skipped: true,
+				})
 				continue
 			}
 		}
@@ -705,6 +712,11 @@ type patchDepEntry struct {
 	label     string
 	requires  []string
 	conflicts []string
+	// skipped marks a patch that is part of the invocation's build set but has no
+	// target for the board being written. It still counts as "present" so it can
+	// satisfy another patch's requires, but its own requires/conflicts are not
+	// enforced here (it applies nothing to this board).
+	skipped bool
 }
 
 // validatePatchDeps enforces declared requires/conflicts across the set of
@@ -721,6 +733,11 @@ func validatePatchDeps(entries []patchDepEntry) error {
 		present[e.id] = e
 	}
 	for _, e := range entries {
+		if e.skipped {
+			// Present for others' requires, but not applied to this board, so its
+			// own requires/conflicts are out of scope here.
+			continue
+		}
 		for _, req := range e.requires {
 			reqID := normalizePatchID(req)
 			if reqID == "" {

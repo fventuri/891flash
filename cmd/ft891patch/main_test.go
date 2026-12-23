@@ -262,4 +262,38 @@ func TestRequiresAndConflicts(t *testing.T) {
 	if err := cmdPatch([]string{"-in", basePath, "-patch", busPath, "-patch", panelOnlyPath, "-out", outSkip}); err != nil {
 		t.Fatalf("non-target patch should be skipped cleanly: %v", err)
 	}
+
+	// A main-only prerequisite still satisfies the requires of a multi-board patch
+	// when applying that patch's panel target: the prerequisite is skipped for panel
+	// (no panel target) but is part of the declared build set.
+	panelBase := bytes.Repeat([]byte{0xFF}, imageSize)
+	panelBase[0x20] = 0xBB
+	panelBasePath := filepath.Join(dir, "panel_base.bin")
+	mustWrite(t, panelBasePath, panelBase)
+	prereqPath := filepath.Join(dir, "ft891_keyhook_chain.patch.json")
+	writeTestPatch(t, prereqPath, PatchFile{
+		ID:      "keyhook-chain",
+		Name:    "Key Hook Chain",
+		Targets: map[string]Target{"main": makeFlatTarget(base, 0x2F500, []byte{0x5A})},
+	})
+	multiPath := filepath.Join(dir, "ft891_feature.patch.json")
+	writeTestPatch(t, multiPath, PatchFile{
+		ID:       "feature",
+		Name:     "Multi-board Feature",
+		Requires: []string{"keyhook-chain"},
+		Targets: map[string]Target{
+			"main":  makeFlatTarget(base, 0x2F600, []byte{0x11}),
+			"panel": makeFlatTarget(panelBase, 0x2F700, []byte{0x22}),
+		},
+	})
+	// panel target applies when the main-only prerequisite is present in the set.
+	outPanel := filepath.Join(dir, "out_panel.bin")
+	if err := cmdPatch([]string{"-in", panelBasePath, "-patch", prereqPath, "-patch", multiPath, "-target", "panel", "-out", outPanel}); err != nil {
+		t.Fatalf("panel target with main-only prerequisite in set should apply: %v", err)
+	}
+	// ...but is still rejected when the prerequisite is omitted entirely.
+	err = cmdPatch([]string{"-in", panelBasePath, "-patch", multiPath, "-target", "panel", "-out", filepath.Join(dir, "out_panel_bad.bin")})
+	if err == nil || !strings.Contains(err.Error(), `requires patch "keyhook-chain"`) {
+		t.Fatalf("panel target without prerequisite should be rejected, got %v", err)
+	}
 }
