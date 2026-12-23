@@ -10,10 +10,14 @@
 	.equ	TIMER,  0xff240b
 	.equ	EVENT,  0xff200f	; bit 0 suppresses stock release actions
 	.equ	PHASE,  0xff8f02	; 0 stock, 1 FAST, 2 chord, 0x10 spent FAST
+	.equ	SUP_BU, 0xff8f06	; key-hook chain: slot-0 suppress flag
 
+	;; This is a HANDLER for the shared key-hook chain (keyhook_chain.s), not a
+	;; standalone 0xCE82 detour.  The chain head has already run `jsr 0xD014;
+	;; jsr 0xD0BC` and pre-cleared SUP_BU to 0, then `jsr`s here.  We return by
+	;; `rts`; to make stock skip the band press/release we set SUP_BU = 1, and to
+	;; let stock run we leave SUP_BU at 0.  (No replay / no jmp @0xCE8A here.)
 _bandkeys:
-	jsr	@0xd014:24		; stock debounce and edge scan, once
-	jsr	@0xd0bc:24
 	mov.b	@MATRIX:32, r0l
 	and.b	#0x18, r0l
 	mov.l	#PHASE, er3
@@ -49,7 +53,7 @@ _bandkeys:
 .Lstock:
 	mov.b	@PHASE:32, r0l
 	bne	.Lwait			; FAST still held after DOWN
-	jmp	@0xce8a:24
+	rts				; pass: let stock run (SUP_BU stays 0)
 
 .Lidle:
 	btst	#4, r0l
@@ -65,6 +69,8 @@ _bandkeys:
 .Lsave:
 	mov.b	r1l, @er3
 .Lwait:
+	mov.b	#1, r0l
+	mov.b	r0l, @SUP_BU:32		; suppress: FAST held / chord pending
 	rts
 .Lfast_up:
 	mov.b	#0, r2l

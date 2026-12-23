@@ -1,4 +1,5 @@
 from_hex	to_hex	size_bytes	patch	notes
 0x0C637	0x60000	342473	FULL CAVE	initial free (0xFF) arena before any patch
 0x0C640	0x0C73E	254	FT-891 Live Supply-Voltage Mod	PANEL-side voltage code-cave routine
+0x0C800	0x0CD8C	1420	FT-891 RX Audio Equalizer (16-band graphic EQ)	panel_eq_mem: bipolar 16-fader EQ renderer on the SCP screen (hook @0x43EC); clear of voltmeter's 0x0C640 cave
 0x10000	0x100C8	200	FT-891 Dual TX Meters (MAIN + PANEL)	reserved (external): PANEL-side dual TX meter bar renderer (hook @0x0024C6) — https://github.com/rwjblue/ft-891-patches/tree/main/patches/dual-tx-meter

@@ -1,0 +1,56 @@
+{
+  "id": "keyhook-chain",
+  "name": "FT-891 Front-Panel Key-Hook Chain",
+  "version": "1.0",
+  "note": "Shared dispatcher for the single process_keys detour at 0xCE82, so more than one patch can run front-panel key logic on the same scan without fighting over the hook. It replays the stock 'jsr 0xD014; jsr 0xD0BC' once, calls up to two registered handlers from a 2-slot pointer table (erased slots are skipped), then resumes stock at 0xCE8A unless a handler asked to suppress it. With no handler registered it is a transparent passthrough. Required by ft891_eq and ft891_bandupdown so the two can be flashed together. Contains ONLY the mod author's own bytes plus SHA-256/size fingerprints of the firmware it targets - no Yaesu firmware. Apply to your own official firmware. See patch-src/keyhook_chain/.",
+  "targets": {
+    "main": {
+      "base_name": "AH065_M_V0110.bin",
+      "base_size": 393216,
+      "base_sha256": "ce63d753f453a4de60cde100afaa1da607779b22af7dbd037187277e506272a3",
+      "result_sha256": "5a8647ea9abe5ce8450acad9cc2bab4169c8af451895d9200f5f44d6a1c9115b",
+      "regions": [
+        {
+          "offset": "0xce82",
+          "hex": "5a02f760",
+          "expect": "5e00d014"
+        },
+        {
+          "offset": "0x2f760",
+          "hex": "5e00d0145e00d0bc18886aa800",
+          "expect": "ffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f76e",
+          "hex": "8f066aa800",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2f774",
+          "hex": "8f0701006b200002f7f07a01",
+          "expect": "ffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f784",
+          "hex": "1f9047025d0001006b200002f7f47a01",
+          "expect": "ffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f798",
+          "hex": "1f9047025d006a2800",
+          "expect": "ffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f7a2",
+          "hex": "8f066a2000",
+          "expect": "ffffffffff"
+        },
+        {
+          "offset": "0x2f7a8",
+          "hex": "8f07140846045a00ce8a5470",
+          "expect": "ffffffffffffffffffffffff"
+        }
+      ]
+    }
+  }
+}

@@ -30,15 +30,33 @@ build() {  # $1=source  $2=cave base
 build band_updown.s 0x2f480
 
 python3 - "$PATCH" "$TMP" <<'PY'
-import json, sys, os
+import json, sys, os, binascii
 p = json.load(open(sys.argv[1])); tmp = sys.argv[2]
-regs = {int(r['offset'], 16): r['hex'] for r in p['targets']['main']['regions']}
+# ft891patch make fragments a cave wherever a built byte equals the erased 0xFF base,
+# so reconstruct the cave span from all regions that fall inside it before comparing.
+regs = [(int(r['offset'], 16), binascii.unhexlify(r['hex'])) for r in p['targets']['main']['regions']]
 ok = True
-for src, base in [('band_updown.s', 0x2f480)]:
-    built = open(os.path.join(tmp, src + '.bin'), 'rb').read().hex()
-    m = built == regs[base]; ok &= m
-    print("%-14s @0x%05x: built %3d B  matches patch: %s" % (src, base, len(built)//2, m))
+accounted = [False] * len(regs)
+CAVE = 0x2f480
+built = open(os.path.join(tmp, 'band_updown.s.bin'), 'rb').read()
+recon = bytearray(b'\xff' * len(built))
+for i, (off, data) in enumerate(regs):
+    if CAVE <= off and off + len(data) <= CAVE + len(built):
+        recon[off - CAVE:off - CAVE + len(data)] = data; accounted[i] = True
+m = bytes(recon) == built; ok &= m
+print("band_updown.s @0x%05x: built %3d B  matches patch: %s" % (CAVE, len(built), m))
+# the one registration edit: TABLE[0] @0x2F7F0 = &_bandkeys (0x2F480), big-endian
+TABLE0 = 0x2f7f0
+exp = bytes([0x00, 0x02, 0xf4, 0x80])
+for i, (off, data) in enumerate(regs):
+    if off == TABLE0:
+        g = data == exp; ok &= g; accounted[i] = True
+        print("  TABLE[0] @0x%05x -> %s  %s" % (off, binascii.hexlify(data).decode(),
+              "OK (&_bandkeys)" if g else "FAIL"))
+bad = [hex(regs[i][0]) for i in range(len(regs)) if not accounted[i]]
+if bad:
+    print("  !! UNEXPECTED regions:", bad); ok = False
 sys.exit(0 if ok else 1)
 PY
 
-echo "OK: the patch's cave region is byte-for-byte band_updown.s in this folder."
+echo "OK: the patch is byte-for-byte band_updown.s in this folder plus the chain-table edit."

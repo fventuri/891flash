@@ -1,0 +1,108 @@
+# FT-891 RX Audio Equalizer — source
+
+Source for **`../../patches/ft891_eq.patch.json`** (MAIN + PANEL + DSP targets): a 16-band
+graphic receive-audio equalizer you drive over CAT with the new **`ZE`** verb or from an
+on-radio panel overlay. For the wire protocol see
+[`../../docs/ZE_EQ_PROTOCOL.md`](../../docs/ZE_EQ_PROTOCOL.md).
+
+Rebuild the caves without a firmware image (MAIN + PANEL). To rebuild the DSP target
+byte-for-byte, or to apply the patch to any board, you supply your **own** official FT-891
+files.
+
+> **Receive only.** The EQ lives in the DSP's RX-audio path; the TX path, IF/roofing filters
+> and demodulator are untouched. Bypassed (the power-on default) the audio is bit-exact stock.
+
+## What it does
+
+Three cooperating pieces that share one set of EQ state:
+
+- **MAIN** (`AH065_M_V0110.bin`) gains the new 2-letter CAT verb **`ZE`** (mode, 16 gains, 10
+  FRAM presets, plus experimental parametric and debug sub-verbs) **and** the on-radio panel-UI
+  state machine (`FAST`+`A/B` overlay: MULTI = band, VOLUME = fader, `[A]`/`[B]` = SAV/RCL).
+  `ZE` is added with a parser pre-check, so no stock command is hijacked.
+- **PANEL** (`AH065_P_V0101.bin`) gains a **bipolar bar renderer** on the SCP screen: 16 faders
+  around a 0 dB center line, a selected-band cursor, a frequency grid and SAV/RCL labels.
+- **DSP** (`AH065_V0205.dat`) gains the **16-band constant-Q bandpass EQ engine** (`y = x +
+  Σ gain_b·BP_b(x)`, Fs = 96 kHz), plus a parked/experimental 3-band parametric cascade, a
+  MODE byte the MCU sets, and the write-only poke channel the `ZE` verb relays through.
+
+## Files
+
+| File | Board | Role |
+|------|-------|------|
+| `main/caveA_dump.s` | MAIN @0x2F200 | `ZED` RX-ISR capture hook body (captures the DSP's reply for CAT dumps); hook @0x2031E |
+| `main/caveCMD_ze.s` | MAIN @0x2FA00 | new-verb parser pre-check (`"ZE"` → `cave_ze`), hook @0x192DA |
+| `main/cave_ze.s` | MAIN @0x2FE00 | `ZE` CAT dispatch: `ZE0`..`ZE6`, `ZE9`, `ZED` + FRAM presets |
+| `main/eq_ui_mem.s` | MAIN @0x30400 | on-radio panel UI: chord entry, band-select, VOLUME fader, SAV/RCL |
+| `main/cave.x` | — | H8S linker script for `eq_ui_mem.s` (orders `.text.hook`/`.text`/`.rodata`) |
+| `panel/panel_eq_mem.c` | PANEL @0x0C800 | bipolar EQ renderer + frame/grid/labels/cursor |
+| `panel/panel_eq_spike_hook.s` | PANEL | SCP bar-loop hook @0x43EC → the renderer |
+| `panel/cave_panel.x` | — | PANEL linker script |
+| `dsp/eq_eqdual_cave.py` | DSP | builds the DSP `.dat` from your stock: engine + data + transport + hooks |
+| `dsp/eq16_src/` | DSP | 16-band graphic kernel: `design_eq16.py` (filterbank), `gen_eq16u.py` (kernel C) |
+| `dsp/eqpar_src/` | DSP | parametric kernel generator (`gen_eqpar_asm.py`) + `rbj.py` coeff helper |
+| `dsp/eq_poke_transport.py` | DSP | the H8S↔DSP poke channel (cmd-proc hook) the `ZE` verb uses |
+| `dsp/dsp_dat_tool.py` | — | add a boot record / patch bytes / show info on a TI `.dat` |
+| `mk.sh` | — | assemble one H8S cave `.s` at a load VMA → flat `.bin` |
+| `verify.sh` | — | rebuild every cave and compare to the JSON (DSP check is optional) |
+
+### In-place redirect hooks (the only below-cave edits)
+
+MAIN: `0x2F7F4` keyhook-chain TABLE[1] = `&_eq_ui_keys` (panel-UI keys; the chain owns `0xCE82`,
+not this patch) · `0x192DA` `jsr @0x2FA00` (parser pre-check) ·
+`0x2031E` `jmp @0x30B00` (RX-ISR capture, for `ZED`) · `0x223B8` `jmp @0x30400` (scope-frame
+inject) · `0x26294` `jmp @0x30886` (MULTI count store → band-select) · `0x2C560` `jmp @0x30924`
+(AF-gain handler → VOLUME fader).
+PANEL: `0x43EC` `jmp @0x0C800` (SCP bar-loop).
+DSP: audio-ISR hook `0x11804580` → dispatcher `0x1183A000`; cmd-proc hook `0x1180EB24` (poke).
+
+## Verify (MAIN + PANEL need no firmware)
+
+```sh
+./verify.sh                                    # MAIN + PANEL byte-for-byte; DSP skipped
+DSP_STOCK=/path/AH065_V0205.dat ./verify.sh    # also rebuild + check the DSP target
+```
+
+It assembles the four H8S MAIN caves and the PANEL renderer from the source here and confirms
+they are **byte-for-byte** the bytes in `ft891_eq.patch.json`, then lists the in-place hooks.
+With `DSP_STOCK` set to your own official `AH065_V0205.dat` **and** the DSP toolchains present,
+it also regenerates the whole DSP `.dat` and checks every DSP region. Requires:
+
+- **MAIN/PANEL:** `binutils`+`gcc` `h8300-linux-gnu` (`as` / `ld` / `objcopy` / `gcc`).
+- **DSP (optional):** TI C6000 `cl6x`/`lnk6x`/`nm6x` (`$TI`, default `/opt/ti-cgt-c6000/bin`)
+  **and** GNU `c6x-linux-gnu-as`/`-ld`/`-objcopy`. If either is missing, or `DSP_STOCK` is
+  unset, the DSP check is skipped with a notice and the MAIN/PANEL checks still run.
+
+The DSP target grows a variable-length boot table, so unlike MAIN/PANEL it is checked by
+rebuilding the full `.dat` from your stock image and comparing the patch's DSP regions. The
+shipped image is the relocated "Option B" layout (per-sample parametric clamp); `verify.sh`
+builds it with `EQ_RELOCATE=1 EQPAR_CLAMP=1 EQPAR_CLAMP_STRIDE=1 EQPAR_CLAMP_EXP=25`.
+
+## Prepare files offline
+
+With `ft891patch` on PATH, set `FW` to a private folder with your **decoded** MAIN/PANEL and
+official DSP inputs, and `OUT` to another private folder. These produce files, not writes:
+
+```sh
+ft891patch patch -in "$FW/AH065_M_V0110.bin" -patch ../../patches/ft891_eq.patch.json -target main  -out "$OUT/eq_main.bin"
+ft891patch patch -in "$FW/AH065_P_V0101.bin" -patch ../../patches/ft891_eq.patch.json -target panel -out "$OUT/eq_panel.bin"
+ft891patch patch -in "$FW/AH065_V0205.dat"   -patch ../../patches/ft891_eq.patch.json -target dsp   -out "$OUT/eq_dsp.dat"
+```
+
+## Stacking and conflicts
+
+This patch **owns the DSP** and, on MAIN, owns the CAT-parser and RX-ISR hooks the scope also
+uses. Its JSON therefore declares `"conflicts": ["scope"]` and the tools reject that combination.
+For the front panel it no longer owns `0xCE82` directly: it **requires `keyhook_chain`**
+(`"requires": ["keyhook-chain"]`) and registers `_eq_ui_keys` in that shared dispatcher's
+TABLE[1]. Through the chain it now **coexists with `bandupdown`** (which registers in TABLE[0]) —
+flash `keyhook_chain` + `bandupdown` + `eq` together. It also stacks
+with `voltmeter` (different MAIN cave + a PANEL cave at `0x0C640`, clear of this one at `0x0C800`),
+with `quickdial` (the EQ's `ZED` RX-capture cave was moved from `0x2F200` to `0x30B00` so it no
+longer overlaps quickdial's cave), and with other MAIN-only mods that stay clear of the key chain's
+caves. Non-overlapping file edits do not by themselves prove runtime compatibility — test the whole
+stack. See the [allocation guide](../../docs/CAVE_ALLOCATION.md) and the ledgers.
+
+> ⚠️ **DSP version:** flash the DSP target only on a radio with Menu `18-02 [DSP VERSION]` at
+> `V02-05` or older (see the repository README). MAIN and PANEL alone never touch DSP, but this
+> feature needs all three boards.

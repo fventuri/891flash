@@ -116,9 +116,13 @@ target (see [`CREATING_A_PATCH.md`](CREATING_A_PATCH.md)):
   as ordinary regions, so the author must compute them, not the patch tool;
 - the appended cave is a single region at `offset == base_size`.
 
-Only one DSP patch exists today (the scope's `dsp` target), so there is no DSP cave ledger;
-a second load address alone would not resolve overlapping header or append
-writes. Compose and validate the boot table as a whole.
+Two DSP patches exist today — the scope's `dsp` target and the RX audio equalizer's — and
+they are **mutually exclusive**: each appends its own records and rewrites the shared
+length/checksum header, so only one can own the DSP at a time. The EQ patch declares
+`"conflicts": ["scope", …]` and the tools reject the pair. Because every append region has
+no `expect`, apply a DSP patch to clean stock, never on top of another DSP modification.
+A second load address alone would not resolve overlapping header or append writes; compose
+and validate the boot table as a whole. There is still no DSP cave ledger.
 
 ## Shared scratch RAM and FRAM
 
