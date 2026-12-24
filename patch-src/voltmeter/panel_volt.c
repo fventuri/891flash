@@ -15,13 +15,21 @@
  * We draw ONLY on 0x20 so the overlay never lands on menu text (and never on the
  * boot screen 0x70, which shows the voltage natively).
  *
+ * Top-right overlay gate: 0xFF2962 holds the 0x20 payload[7] indicator flags.
+ * Bit 2 (0x04) is set whenever the stock top-right status box is active (DVS
+ * PLAY/REC across blink phases, TOT, APO), which occupies the same top-right
+ * region as "NN.NV".  Check bit 2 specifically — bit 3 (0x08) is set during
+ * normal idle RX, so testing != 0 would suppress the voltage permanently.
+ *
  * Placement: small 3x5 font, top-right corner (page 0, starting col 140).
  */
 
 typedef volatile unsigned char vu8;
 
-#define OPER_TAG  0x20       /* operating-screen message tag (0xFF2345) */
-#define COL0      140        /* top-right start column; page 0 (rows 0..4) */
+#define OPER_TAG      0x20       /* operating-screen message tag (0xFF2345) */
+#define OVERLAY_FLAGS 0xFF2962L  /* 0x20 payload[7]: bit 2 = top-right PLAY/REC/TOT/APO box */
+#define TOP_RIGHT_BOX 0x04
+#define COL0          140        /* top-right start column; page 0 (rows 0..4) */
 
 /* 3x5 font, column-major, bit0 = top.  0-9 = digits, 10 = '.', 11 = 'V' */
 static const unsigned char font[12][3] = {
@@ -42,6 +50,7 @@ void volt_overlay(void) {
   int i;
 
   if (*(vu8 *)0xFF2345L != OPER_TAG) return;   /* operating screen only */
+  if (*(vu8 *)OVERLAY_FLAGS & TOP_RIGHT_BOX) return; /* yield to PLAY/REC/TOT/APO box */
 
   t  = (*(vu8 *)0xFF2A0FL) & 0x0F;              /* tens  */
   lo =  *(vu8 *)0xFF2A10L;
