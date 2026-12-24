@@ -14,7 +14,7 @@ supply your own official image).
 | File | Role |
 |------|------|
 | `main_volt_inject.s` | MAIN cave: `_main_volt_inject` (writes a fresh reading into the panel-bound display bytes) + `_rm8_hook` (the `RM8;` CAT handler). Linked at `0x2F130`. |
-| `panel_volt.c` | PANEL cave: `volt_overlay()` — draws `NN.NV` into the LCD framebuffer on the operating screen only. |
+| `panel_volt.c` | PANEL cave: `volt_overlay()` — draws `NN.NV` into the LCD framebuffer on the operating screen, yielding to the top-right status box (`PLAY`/`REC`/`TOT`/`APO`). |
 | `panel_volt_hook.s` | PANEL cave: `_volt_hook` trampoline installed at the LCD flush entry; calls the renderer, runs the displaced watchdog kick, rejoins the flush. Linked at `0xC640`. |
 | `cave.x`, `cave_panel.x` | Linker scripts placing a blob at a fixed cave base (`0x2F130` / `0xC640`). |
 | `verify.sh` | Builds both blobs and checks them byte-for-byte against the patch JSON. |
@@ -37,7 +37,7 @@ h8300-linux-gnu-as -o main.o main_volt_inject.s
 h8300-linux-gnu-ld -m h8300sxelf -T cave.x main.o -o main.elf
 h8300-linux-gnu-objcopy -O binary main.elf main_volt_inject.bin
 
-# PANEL cave (254 bytes) at 0xC640
+# PANEL cave (266 bytes) at 0xC640
 h8300-linux-gnu-gcc -msx -Os -ffreestanding -fomit-frame-pointer -fno-jump-tables \
     -c panel_volt.c -o panel_volt.o
 h8300-linux-gnu-as -o panel_hook.o panel_volt_hook.s
@@ -52,7 +52,7 @@ h8300-linux-gnu-objcopy -O binary panel.elf panel_volt_full.bin
 ```sh
 ./verify.sh
 # MAIN  cave: built  42 B  matches patch: True
-# PANEL cave: built 254 B  matches patch: True
+# PANEL cave: built 266 B  matches patch: True
 # OK: the patch's cave regions are byte-for-byte the source in this folder.
 ```
 
