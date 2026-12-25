@@ -23,11 +23,12 @@ var publicBoardVersions = map[string]string{
 }
 
 // Known SHA-256 digests of DSP V02-05 images (stock AH065_V0205.dat and the
-// bundled V02-05 DSP-FFT scope image). Refused whenever installed DSP > 02-05,
-// even if --image-version claims a newer release.
+// bundled V02-05 DSP-FFT scope and RX audio EQ images). Refused whenever
+// installed DSP > 02-05, even if --image-version claims a newer release.
 var knownDSPV0205Digests = map[string]string{
 	"c5ca7361d8baa5891994c54baf94b1f879a7e504bc2a3f8f3e4181c7f7d53600": "stock AH065_V0205.dat (V02-05)",
 	"ecb7f23e335c3759a2c8b412ec23c0ea8de595b3d982d13f5e6a5894388ccf80": "bundled DSP-FFT scope image (V02-05)",
+	"be98a47aab00d5243cad5b03e97bdfcd8c87c8edef91ef6c318f0ccce43ee65b": "bundled RX audio EQ image (V02-05)",
 }
 
 var catProbeBauds = []int{38400, 19200, 9600, 4800}
