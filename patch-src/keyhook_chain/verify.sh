@@ -17,7 +17,7 @@ PATCH=../../patches/ft891_keyhook_chain.patch.json
 AS=h8300-linux-gnu-as
 LD=h8300-linux-gnu-ld
 OC=h8300-linux-gnu-objcopy
-CAVE=0x2f760
+CAVE=0x2f380
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -43,7 +43,7 @@ for i, (off, data) in enumerate(regs):
         recon[off - cave:off - cave + len(data)] = data; accounted[i] = True
 m = bytes(recon) == built; ok &= m
 print("head   @0x%05x: built %3d B  matches patch: %s" % (cave, len(built), m))
-# the one below-cave edit: 0xCE82 -> jmp 0x2F760
+# the one below-cave edit: 0xCE82 -> jmp 0x2F380
 HOOK = {0xce82: bytes([0x5a, (cave>>16)&0xff, (cave>>8)&0xff, cave&0xff])}
 for i, (off, data) in enumerate(regs):
     if cave <= off < cave + len(built):
