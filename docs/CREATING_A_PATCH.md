@@ -35,52 +35,70 @@ source, not the v1.1.0 binaries.
 }
 ```
 
-The default target is a **flat** 0x60000 MAIN/PANEL image. A DSP target adds two fields:
+The default target is a **flat** 0x60000 MAIN/PANEL image. A stackable DSP target uses `"format": "dat-l2"`:
 
 ```jsonc
 "dsp": {
-  "format": "dat",                  // variable-length TI boot table (AH065_V0205.dat)
+  "format": "dat-l2",               // L2-addressed TI boot table (AH065_V0205.dat)
   "base_name": "AH065_V0205.dat",
   "base_size": 124260,              // the stock .dat length
-  "result_size": 127988,            // the .dat length AFTER patching (it may grow)
   "base_sha256": "…",
-  "result_sha256": "…",
-  "regions": [ … ]                  // see "DSP (dat) targets" below
+  "result_sha256": "…",             // optional: SHA-256 of the standalone patched .dat
+  "sections": [                     // new 4-byte-aligned L2 load records
+    { "address": "0x1183e000", "hex": "…" }
+  ],
+  "regions": [                      // in-place edits inside stock sections, by L2 VA
+    { "offset": "0x11815170", "expect": "…", "hex": "…" }
+  ]
 }
 ```
 
-A **region** writes `hex` (the replacement bytes) at file `offset`. `expect` (the
+Legacy single-image DSP targets use `"format": "dat"` (raw file offsets + `result_size`); see *DSP targets* below.
+
+A **region** writes `hex` (the replacement bytes) at file `offset` (or L2 virtual address for `"dat-l2"`). `expect` (the
 original bytes it overwrites) is optional but recommended — see *Stacking* below.
 
 ### Two kinds of region
 
 - **In-place edits** overwrite existing firmware: a jump/branch that redirects the
   stock code into your new routine, a changed constant, a replaced bitmap. Offset
-  is *below* the used/free boundary.
+  is *below* the used/free boundary (or inside an existing stock section for DSP).
 - **Cave allocations** are new code or data appended into the erased (`0xFF`) free
-  region at the top of the image — "the cave". This is shared space, so you must
-  place yours where no other patch has claimed. See
+  region at the top of the image — "the cave" — or appended as new L2 `sections`
+  in a DSP boot table. This is shared space, so you must place yours where no
+  other patch has claimed. See
   [`CAVE_ALLOCATION.md`](CAVE_ALLOCATION.md) and the ledgers
-  [`cave_main.tsv`](cave_main.tsv) / [`cave_panel.tsv`](cave_panel.tsv).
+  [`cave_main.tsv`](cave_main.tsv), [`cave_panel.tsv`](cave_panel.tsv) and [`cave_dsp.tsv`](cave_dsp.tsv).
 
-### DSP (`dat`) targets
+### DSP (`dat-l2` and legacy `dat`) targets
 
-The DSP board is a TI boot-table `.dat`, not a fixed flat image, so a `dat` target
-(`"format": "dat"`) works a little differently:
+The DSP board is a variable-length TI boot-table `.dat` (`AH065_V0205.dat`), not a fixed
+0x60000 flash image. Both `ft891patch` and the web app compose DSP patches in **DSP L2
+address space** (`[0x11800000, 0x11840000)`) and re-synthesize the 12-byte boot-table header
+(`length`, `checksum`, `entry`) and `0x00000000` terminator automatically:
 
-- It may **grow** the file — the new boot-table **length** and **checksum** header bytes
-  (offsets `0x00` and `0x04`) are captured as ordinary regions, so the tools need no
-  DSP-checksum math. The patch author must build a valid boot table.
-- Bytes appended past the original end live in a single region at **`offset == base_size`**
-  (it carries no `expect`, since there is nothing in the base there). `result_size` records
-  the patched length.
-- In practice a DSP mod is a new boot record (the "cave", a fixed load address) plus a few
-  in-place redirect bytes — see `../patch-src/scope/` for a worked example. Because the
-  append region has no `expect`, apply the scope DSP target to clean stock,
-  not on top of another DSP modification. Its MAIN target is separate.
-
-Build a `dat` patch exactly like a flat one — `ft891patch make` auto-detects `.dat`
-(or pass `-format dat`) and writes the `format`/`result_size` fields for you.
+- **`"format": "dat-l2"` (recommended for new DSP patches):**
+  - `regions` specify in-place edits by **L2 virtual address** (`offset`), mapped into the
+    containing stock section, with `expect` bytes checked against the running image.
+  - `sections` specify new loadable L2 records (`address` and payload length both 4-byte
+    aligned, within `[0x11802000, 0x11840000)` — never overlapping reserved `l2_unloaded_low`
+    `[0x11800000, 0x11802000)` for the SBL/reset stub — disjoint from stock sections and from
+    every other stacked patch's sections).
+  - Older binaries that do not understand `"dat-l2"` fail closed with an unknown-format error.
+  - Build a `dat-l2` patch with `ft891patch make -format dat-l2`.
+- **Legacy `"format": "dat"` (e.g. `patches/ft891_scope.patch.json`, `patches/ft891_eq.patch.json`):**
+  - Carries raw file-offset edits (including header length/checksum bytes at `0x00`/`0x04`)
+    and appended record(s) with `result_size`.
+  - When applied or stacked, the tools **transparently lift** a legacy `"dat"` target against
+    the pristine stock `.dat` into L2 in-place edits + appended L2 sections, preserving its
+    `expect` preconditions so it can stack cleanly with `"dat-l2"` patches in either order.
+- **192 KiB (3-sector) hardware-proven ceiling:**
+  - Stock `AH065_V0205.dat` is 124,260 bytes (`0x1E564`). `ft891patch`, `ft891flash`, and the
+    WebSerial app enforce a default ceiling of **196,608 bytes (`0x30000`, three 64 KiB SPI NOR
+    sectors)** on DSP `.dat` images — matching the 3-sector envelope hardware-verified by
+    `ft891_eq` v1.0 (144,628 bytes) while stopping images before unproven higher NOR sectors.
+    `-allow-oversize-dsp` / `--allow-oversize-dsp` overrides this check only for explicit bench
+    testing.
 
 ### What the tools check
 
@@ -88,14 +106,16 @@ Build a `dat` patch exactly like a flat one — `ft891patch make` auto-detects `
   decoded input hash and **first patch**. Other patches lacking that board
   are skipped. The browser uses the selected board; `-target` also bypasses
   automatic selection. Neither is a substitute for checking your inputs.
-- **`base_sha256` and `expect`.** For each applicable patch the tools compare
-  the current image to its base hash. A mismatch requires every region to
-  have matching `expect` bytes. A supplied `expect` is checked even on a hash
-  match. Local byte matches do not establish the identity of the whole image.
+- **`base_sha256` and `expect`.** Every applicable target must match the
+  original input's `base_sha256` and `base_size`. After the first patch, every
+  in-place region must carry `expect` bytes verified against the running image
+  (new DSP `sections` are disjoint L2 allocations and need no `expect`). A
+  supplied `expect` is checked even on the first patch.
 - **`result_sha256`** is optional. The CLI checks it when given one `-patch`;
   the browser checks it when one selected patch applies to that board.
   A standalone result hash is **not** a checksum of a combined stack.
-- **Collisions.** Overlapping writes in the same invocation are rejected.
+- **Collisions.** Overlapping in-place writes or overlapping DSP L2 sections
+  in the same invocation are rejected.
 - **`requires` / `conflicts`** (optional) — when stacking, every ID in `requires` must
   be present among the patches targeting that board, and any pair where either patch
   lists the other in `conflicts` is rejected before writing. A patch's ID is its
@@ -167,7 +187,7 @@ To inspect a stack without a radio, prepare a local file with `ft891patch`.
 - [ ] Review rights and contents, including `expect`, names, notes and images. Never share a firmware image or an unreviewed generated diff.
 - [ ] `base_sha256` and `base_size` match the actual input (393,216 bytes for a flat image; use the actual file length for DSP).
 - [ ] Check preconditions on overwritten bytes and document any missing `expect` (e.g. an appended DSP record).
-- [ ] Any cave, scratch RAM, or FRAM use is recorded in the ledgers (`cave_main.tsv`, `cave_panel.tsv`, `ram_main.tsv`, `fram.tsv`) and doesn't overlap an existing entry.
+- [ ] Any cave, scratch RAM, or FRAM use is recorded in the ledgers (`cave_main.tsv`, `cave_panel.tsv`, `cave_dsp.tsv`, `ram_main.tsv`, `ram_dsp.tsv`, `fram.tsv`) and doesn't overlap an existing entry.
 - [ ] Source for any new code is included under `patch-src/<name>/` with a way to
       rebuild and verify it matches the JSON (see the voltmeter's `verify.sh`).
 - [ ] Add the catalog row in `patches/README.md` and run `go test ./...` from the source root.

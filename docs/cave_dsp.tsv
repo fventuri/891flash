@@ -1,0 +1,9 @@
+from_hex	to_hex	size_bytes	patch	notes
+0x1183A000	0x1183E3A0	17312	FT-891 RX Audio Equalizer (16-band graphic EQ)	rec0: audio-ISR dispatcher + eq16u + eqpar kernels (hook @0x11804580). ⚠ overlaps scope FFT RAM (0x1183A000..0x1183C400) -> declared conflict with scope
+0x1183E640	0x1183E6AC	108	FT-891 RX Audio Equalizer (16-band graphic EQ)	rec2: parametric COEF (60 B) + DF-I PSTATE (48 B)
+0x1183E700	0x1183E704	4	FT-891 RX Audio Equalizer (16-band graphic EQ)	rec3: EQ MODE selector byte (0 bypass / 1 graphic / 2 parametric)
+0x1183E800	0x1183EA08	520	FT-891 RX Audio Equalizer (16-band graphic EQ)	rec4: graphic PARAM/STATE block (GAINI8 @0x1183E940, Option B relocated layout)
+0x1183EA08	0x1183EE08	1024	FT-891 RX Audio Equalizer (16-band graphic EQ)	rec1: graphic int8->float GAINTAB lookup table
+0x1183F000	0x1183F4E0	1248	FT-891 RX Audio Equalizer (16-band graphic EQ)	rec5: DSP poke transport cave (hook @0x1180EB24). ⚠ overlaps scope rec8 -> declared conflict with scope
+0x1183F000	0x1183FE88	3720	FT-891 DSP-FFT Scope (ZS CAT)	rec8: DSP FFT spectrum cave code + zero-init state block (0x1183FE00..0x1183FE88), hook @0x1180EB24
+0x1183FE00	0x1183FE60	96	FT-891 RX Audio Equalizer (16-band graphic EQ)	rec6: poke transport zero-init vars. ⚠ overlaps scope rec8 -> declared conflict with scope
