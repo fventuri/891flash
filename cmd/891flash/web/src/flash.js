@@ -19,6 +19,8 @@ export const PUBLIC_BOARD_VERSIONS = Object.freeze({
 export const KNOWN_DSP_V0205_SHA256 = Object.freeze({
   c5ca7361d8baa5891994c54baf94b1f879a7e504bc2a3f8f3e4181c7f7d53600: 'stock AH065_V0205.dat (V02-05)',
   ecb7f23e335c3759a2c8b412ec23c0ea8de595b3d982d13f5e6a5894388ccf80: 'bundled DSP-FFT scope image (V02-05)',
+  be98a47aab00d5243cad5b03e97bdfcd8c87c8edef91ef6c318f0ccce43ee65b: 'bundled RX audio EQ v1.0 image (V02-05)',
+  f27b34af250a2be1715b70860aa2f60ae27ad8a4cbc8d1b5062e7fdcf877d0ab: 'bundled RX audio EQ v2.0 image (V02-05)',
 });
 const BLOCK_SIZE = 128;
 const XFER_CMD = 0x50;
