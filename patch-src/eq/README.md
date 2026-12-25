@@ -30,7 +30,7 @@ Three cooperating pieces that share one set of EQ state:
 
 | File | Board | Role |
 |------|-------|------|
-| `main/caveA_dump.s` | MAIN @0x2F200 | `ZED` RX-ISR capture hook body (captures the DSP's reply for CAT dumps); hook @0x2031E |
+| `main/caveA_dump.s` | MAIN @0x30B00 | `ZED` RX-ISR capture hook body (captures the DSP's reply for CAT dumps); hook @0x2031E |
 | `main/caveCMD_ze.s` | MAIN @0x2FA00 | new-verb parser pre-check (`"ZE"` → `cave_ze`), hook @0x192DA |
 | `main/cave_ze.s` | MAIN @0x2FE00 | `ZE` CAT dispatch: `ZE0`..`ZE6`, `ZE9`, `ZED` + FRAM presets |
 | `main/eq_ui_mem.s` | MAIN @0x30400 | on-radio panel UI: chord entry, band-select, VOLUME fader, SAV/RCL |
