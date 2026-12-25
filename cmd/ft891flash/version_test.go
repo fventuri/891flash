@@ -103,6 +103,7 @@ func TestParseVerReply(t *testing.T) {
 func TestCheckWriteVersionGuard(t *testing.T) {
 	const stockV0205 = "c5ca7361d8baa5891994c54baf94b1f879a7e504bc2a3f8f3e4181c7f7d53600"
 	const scopeV0205 = "ecb7f23e335c3759a2c8b412ec23c0ea8de595b3d982d13f5e6a5894388ccf80"
+	const eqV0205 = "be98a47aab00d5243cad5b03e97bdfcd8c87c8edef91ef6c318f0ccce43ee65b"
 	const otherDSP = "1111111111111111111111111111111111111111111111111111111111111111"
 
 	cases := []struct {
@@ -122,6 +123,7 @@ func TestCheckWriteVersionGuard(t *testing.T) {
 		{"live dsp v02-08 blocked", "dsp", false, false, "V02-08", "", stockV0205, "refusing DSP downgrade"},
 		{"live dsp v02-08 rejects stock v02-05 even with image-version", "dsp", false, false, "02-08", "02-08", stockV0205, "matches stock AH065_V0205.dat"},
 		{"live dsp v02-08 rejects scope v02-05 even with image-version", "dsp", false, false, "02-08", "02-08", scopeV0205, "bundled DSP-FFT scope image"},
+		{"live dsp v02-08 rejects eq v02-05 even with image-version", "dsp", false, false, "02-08", "02-08", eqV0205, "bundled RX audio EQ image"},
 		{"live dsp v02-08 allows unknown recovery dat with image-version", "dsp", false, false, "02-08", "02-08", otherDSP, ""},
 		{"dry dsp without installed ok", "dsp", true, false, "", "", stockV0205, ""},
 		{"dry dsp with v02-08 blocked", "dsp", true, false, "02-08", "", stockV0205, "refusing DSP downgrade"},

@@ -65,7 +65,7 @@ test('board version parsing, comparison, and VERAH065H reply parsing', () => {
 });
 
 test('checkBoardDowngrade and prepareImage block downgrades before opening serial', async () => {
-  const [stockSha, scopeSha] = Object.keys(KNOWN_DSP_V0205_SHA256);
+  const [stockSha, scopeSha, eqSha] = Object.keys(KNOWN_DSP_V0205_SHA256);
 
   checkBoardDowngrade('dsp', '02-05', { imageSha256: stockSha });
   checkBoardDowngrade('dsp', 'V02-04', { imageSha256: stockSha });
@@ -78,6 +78,10 @@ test('checkBoardDowngrade and prepareImage block downgrades before opening seria
   assert.throws(
     () => checkBoardDowngrade('dsp', '02-08', { imageVersion: '02-08', imageSha256: scopeSha }),
     /bundled DSP-FFT scope image/,
+  );
+  assert.throws(
+    () => checkBoardDowngrade('dsp', '02-08', { imageVersion: '02-08', imageSha256: eqSha }),
+    /bundled RX audio EQ image/,
   );
   // Genuine newer Yaesu recovery image (unknown SHA-256) with explicit imageVersion is allowed.
   checkBoardDowngrade('dsp', '02-08', {
