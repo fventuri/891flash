@@ -13,7 +13,7 @@ on every scan.
 
 ## How it works
 
-`0xCE82` is redirected to the head at **0x2F760**. The head:
+`0xCE82` is redirected to the head at **0x2F480**. The head:
 
 1. replays `jsr 0xD014; jsr 0xD0BC` **once** (so the key state is scanned exactly
    as stock does);
@@ -43,10 +43,10 @@ every registered handler observes every key scan.
 
 | What | Where |
 | --- | --- |
-| chain head | 0x2F760 (118 B) |
+| chain head | 0x2F480 (118 B) |
 | handler table | 0x2F7F0 (slot 0), 0x2F7F4 (slot 1), 0x2F7F8 (slot 2) |
 | suppress flags | RAM 0xFF8F05 (`SUP_PEQ`), 0xFF8F06 (`SUP_BU`), 0xFF8F07 (`SUP_EQ`) |
-| hook | 0xCE82 `jsr 0xD014` → `jmp 0x2F760` (0xCE86 left dead) |
+| hook | 0xCE82 `jsr 0xD014` → `jmp 0x2F480` (0xCE86 left dead) |
 
 ## Verify
 

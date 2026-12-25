@@ -1,5 +1,5 @@
-	;; keyhook_chain3.s — 3-SLOT front-panel key-hook chain head (extends the shipped 2-slot
-	;; keyhook_chain.s). Loads at 0x2F760 (0xCE82 -> jmp 0x2F760). Adds slot 2 for the on-radio
+	;; keyhook_chain.s — 3-SLOT front-panel key-hook chain head (extends the shipped 2-slot
+	;; keyhook_chain.s). Loads at 0x2F480 (0xCE82 -> jmp 0x2F480). Adds slot 2 for the on-radio
 	;; PARAMETRIC-EQ UI (_peq_keys), with its own suppress flag SUP_PEQ = 0xFF8F05.
 	;;
 	;; Slot table @0x2F7F0: [0]=bandupdown (SUP_BU 0xFF8F06), [1]=graphic EQ (SUP_EQ 0xFF8F07),

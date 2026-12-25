@@ -1,67 +1,66 @@
 {
   "id": "keyhook-chain",
   "name": "FT-891 Front-Panel Key-Hook Chain",
-  "version": "1.1",
-  "note": "Shared front-panel key-hook dispatcher: one detour at process_keys (0xCE82) that runs the stock debounce/edge decode once, then calls up to THREE registered handlers from a pointer table (slots 0/1/2 @0x2F7F0/F4/F8), letting several key-using mods coexist instead of each fighting for 0xCE82. Stock key handling still runs unless a handler sets its suppress flag. v1.1 grows the head from 2 to 3 slots (slot 2 added for the parametric-EQ overlay); empty slots (0xFFFFFFFF) are skipped, so behaviour is identical to v1.0 when only slots 0/1 are populated. Source: patch-src/keyhook_chain/keyhook_chain3.s.",
+  "version": "1.2",
+  "note": "Shared front-panel key-hook dispatcher: one detour at process_keys (0xCE82) that runs the stock debounce/edge decode once, then calls up to THREE registered handlers from a pointer table (slots 0/1/2 @0x2F7F0/F4/F8), letting several key-using mods coexist instead of each fighting for 0xCE82. Stock key handling still runs unless a handler sets its suppress flag. v1.1 grew the head from 2 to 3 slots (slot 2 added for the parametric-EQ overlay); v1.2 relocates the 118 B chain head from 0x2F760 to 0x2F480 so it no longer overlaps modekeys v1.1 (0x2F600..0x2F7B4) while keeping the handler pointer table fixed at 0x2F7F0..0x2F7FC. Empty slots (0xFFFFFFFF) are skipped, so behaviour is identical to v1.0 when only slots 0/1 are populated. Source: patch-src/keyhook_chain/keyhook_chain.s.",
   "targets": {
     "main": {
       "base_name": "AH065_M_V0110.bin",
       "base_size": 393216,
       "base_sha256": "ce63d753f453a4de60cde100afaa1da607779b22af7dbd037187277e506272a3",
-      "result_sha256": "d24b0d391357de3d7e10319859493e2940cdeeef47e221e662df6cc78b160ee8",
       "regions": [
         {
           "offset": "0xce82",
-          "hex": "5a02f760",
+          "hex": "5a02f480",
           "expect": "5e00d014"
         },
         {
-          "offset": "0x2f760",
+          "offset": "0x2f480",
           "hex": "5e00d0145e00d0bc18886aa800",
           "expect": "ffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2f76e",
+          "offset": "0x2f48e",
           "hex": "8f066aa800",
           "expect": "ffffffffff"
         },
         {
-          "offset": "0x2f774",
+          "offset": "0x2f494",
           "hex": "8f076aa800",
           "expect": "ffffffffff"
         },
         {
-          "offset": "0x2f77a",
+          "offset": "0x2f49a",
           "hex": "8f0501006b200002f7f07a01",
           "expect": "ffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2f78a",
+          "offset": "0x2f4aa",
           "hex": "1f9047025d0001006b200002f7f47a01",
           "expect": "ffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2f79e",
+          "offset": "0x2f4be",
           "hex": "1f9047025d0001006b200002f7f87a01",
           "expect": "ffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2f7b2",
+          "offset": "0x2f4d2",
           "hex": "1f9047025d006a2800",
           "expect": "ffffffffffffffffff"
         },
         {
-          "offset": "0x2f7bc",
+          "offset": "0x2f4dc",
           "hex": "8f066a2000",
           "expect": "ffffffffff"
         },
         {
-          "offset": "0x2f7c2",
+          "offset": "0x2f4e2",
           "hex": "8f0714086a2000",
           "expect": "ffffffffffffff"
         },
         {
-          "offset": "0x2f7ca",
+          "offset": "0x2f4ea",
           "hex": "8f05140846045a00ce8a5470",
           "expect": "ffffffffffffffffffffffff"
         }
