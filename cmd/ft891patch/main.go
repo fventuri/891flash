@@ -82,9 +82,10 @@ type Target struct {
 	//                 0x00/0x04) are carried as ordinary regions, and any bytes
 	//                 appended past base_size live in a single region at
 	//                 offset==base_size — so the tool needs no DSP-checksum logic.
-	Format     string   `json:"format,omitempty"`
-	ResultSize int      `json:"result_size,omitempty"` // dat only: file length after patching
-	Regions    []Region `json:"regions"`
+	Format     string    `json:"format,omitempty"`
+	ResultSize int       `json:"result_size,omitempty"` // dat only: file length after patching
+	Requires   *[]string `json:"requires,omitempty"`    // optional per-target override (nil inherits patch.requires; [] means none)
+	Regions    []Region  `json:"regions"`
 }
 
 type PatchFile struct {
@@ -611,9 +612,13 @@ func cmdPatch(args []string) error {
 		}
 		label := patchLabel(pf, pp)
 		loaded = append(loaded, loadedPatch{path: pp, label: label, target: t})
+		requires := pf.Requires
+		if t.Requires != nil {
+			requires = *t.Requires
+		}
 		deps = append(deps, patchDepEntry{
 			id: patchID(pf, pp), label: label,
-			requires: pf.Requires, conflicts: pf.Conflicts,
+			requires: requires, conflicts: pf.Conflicts,
 		})
 	}
 	if len(loaded) == 0 {

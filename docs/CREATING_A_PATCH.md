@@ -27,6 +27,7 @@ source, not the v1.1.0 binaries.
       "base_size": 393216,
       "base_sha256": "…",           // SHA-256 of the exact official image this targets
       "result_sha256": "…",         // optional: SHA-256 after patching (single-patch check)
+      "requires": ["shared-bus"],   // optional per-board override (defaults to top-level requires; [] = none for this board)
       "regions": [
         { "offset": "0x2f130", "expect": "ff…", "hex": "5e02…" }
       ]
@@ -97,9 +98,13 @@ Build a `dat` patch exactly like a flat one — `ft891patch make` auto-detects `
   A standalone result hash is **not** a checksum of a combined stack.
 - **Collisions.** Overlapping writes in the same invocation are rejected.
 - **`requires` / `conflicts`** (optional) — when stacking, every ID in `requires` must
-  be present among the patches targeting that board, and any pair where either patch
-  lists the other in `conflicts` is rejected before writing. A patch's ID is its
-  explicit `id` field when set, or its normalized filename stem (stripping
+  be present in the declared patch set (including non-target patches skipped for the
+  current board), and any pair where either patch lists the other in `conflicts` is
+  rejected before writing. Multi-board patches can also set `targets.<board>.requires`
+  (including `[]` for a board with no board-level dependencies) to override the
+  top-level `requires` so single-board builds work standalone without passing
+  prerequisites from other boards; when omitted, top-level `requires` applies. A patch's
+  ID is its explicit `id` field when set, or its normalized filename stem (stripping
   `.patch.json`/`.json` and an optional `ft891_`/`ft891-` prefix, with `_` normalized
   to `-`).
 
