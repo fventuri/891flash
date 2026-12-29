@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# verify.sh — build the five quickdial code-cave routines from the source in this
+# verify.sh — build the seven quickdial code-cave routines from the source in this
 # folder and confirm they are byte-for-byte the cave regions distributed in
 # ../../patches/ft891_quickdial_fine.patch.json. Also regenerates the menu label
 # table from its documented ASCII strings and checks it too.
@@ -29,6 +29,8 @@ build() {  # $1=source  $2=cave base
   $OC -O binary "$TMP/$1.elf" "$TMP/$1.bin"
 }
 build qd_inc6.s  0x2f160
+build qd_reset.s 0x2f178
+build qd_label.s 0x2f22c
 build qd_dec6.s  0x2f180
 build qd_step6.s 0x2f1a0
 build qd_cat_wr.s 0x2f2a0
@@ -38,9 +40,11 @@ python3 - "$PATCH" "$TMP" <<'PY'
 import json, sys, os
 p = json.load(open(sys.argv[1])); tmp = sys.argv[2]
 regs = {int(r['offset'], 16): r['hex'] for r in p['targets']['main']['regions']}
-ok = True
+ok = regs[0x127a0] == '5a02f178' and regs[0x1357a] == '5a02f22c'
+print("reset and label redirects match:", ok)
 for src, base in [('qd_inc6.s',0x2f160), ('qd_dec6.s',0x2f180), ('qd_step6.s',0x2f1a0),
-                  ('qd_cat_wr.s',0x2f2a0), ('qd_cat_rd.s',0x2f2d0)]:
+                  ('qd_cat_wr.s',0x2f2a0), ('qd_cat_rd.s',0x2f2d0),
+                  ('qd_reset.s',0x2f178), ('qd_label.s',0x2f22c)]:
     built = open(os.path.join(tmp, src + '.bin'), 'rb').read().hex()
     m = built == regs[base]; ok &= m
     print("%-12s @0x%05x: built %3d B  matches patch: %s" % (src, base, len(built)//2, m))
