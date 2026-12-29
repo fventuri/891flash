@@ -136,7 +136,7 @@
 import { WebSerialTransport } from './src/transport.js';
 import { flashFirmware, flashDsp, FIRMWARE_SIZE, prepareImage, PUBLIC_BOARD_VERSIONS, compareBoardVersions } from './src/flash.js';
 import { decodeSFL } from './src/sfl.js';
-import { applyPatches, validatePatchDeps } from './src/patch.js';
+import { applyPatches, isTargetStackable, validatePatchDeps } from './src/patch.js';
 import { CAT_PROBE_BAUDS, queryCatVersions, evaluateFlashGuard } from './src/version.js';
 
 const $ = (id) => document.getElementById(id);
@@ -339,7 +339,7 @@ function renderPatchInfo() {
       byTarget.get(tname).push({ patch: p, name: p.name || name, filename: name, target: tname });
       const d = document.createElement('div');
       d.className = 'muted';
-      const stackable = (t.regions || []).every((r) => r.expect != null);
+      const stackable = isTargetStackable(t);
       d.textContent = `  ${p.name || name} · ${tname}: base ${(t.base_sha256 || '').slice(0, 12)}…`
         + (t.result_sha256 ? ` → result ${t.result_sha256.slice(0, 12)}…` : '')
         + (stackable ? ' (stackable)' : '');

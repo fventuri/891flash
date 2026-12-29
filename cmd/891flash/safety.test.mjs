@@ -1,9 +1,9 @@
 // Run with Node 22.7+ (ES module syntax detection), no browser or radio.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { flashDsp, flashFirmware, FIRMWARE_SIZE, prepareImage } from './web/src/flash.js';
+import { flashDsp, flashFirmware, FIRMWARE_SIZE, prepareImage, validateDSP } from './web/src/flash.js';
 import { decodeSFL } from './web/src/sfl.js';
-import { applyPatch, applyPatches, hexToBytes, sha256hex } from './web/src/patch.js';
+import { applyPatch, applyPatches, hexToBytes, isTargetStackable, parseDSP, serializeDSP, sha256hex } from './web/src/patch.js';
 import { WebSerialTransport } from './web/src/transport.js';
 
 function packet(...body) {
@@ -145,16 +145,87 @@ test('DSP checks length, checksum, sections, entry and terminator before sync', 
   const table = (fields = {}) => {
     const data = new Uint8Array(28);
     const put = (off, n) => new DataView(data.buffer).setUint32(off, n, true);
-    put(0, 28); put(8, 0x1000); put(12, 4); put(16, 0x1000); put(20, 1);
+    put(0, 28); put(8, 0x11802000); put(12, 4); put(16, 0x11802000); put(20, 1);
     for (const [off, n] of Object.entries(fields)) put(off, n);
     put(4, data.subarray(8).reduce((sum, b) => sum + b, 0));
     return data;
   };
   await flashDsp(radio(), { firmware: table(), dryRun: true });
   const corrupt = table(); corrupt[20]++;
-  for (const firmware of [new Uint8Array(), corrupt, table({ 0: 27 }), table({ 8: 0x1004 }),
+  for (const firmware of [new Uint8Array(), corrupt, table({ 0: 27 }), table({ 8: 0x11802004 }),
     table({ 12: 0 }), table({ 12: 0xffffffff }), table({ 24: 4 })])
     await assert.rejects(flashDsp({}, { firmware }), /DSP/);
+});
+
+test('validateDSP enforces stock/scope/eq pass, L2 bounds, l2_unloaded_low exclusion, and 192 KiB NOR ceiling', async () => {
+  const mk = (entry, specs) => serializeDSP(entry, specs.map(([addr, size]) => ({ addr, data: new Uint8Array(size) })));
+
+  // Exact section layout of stock AH065_V0205.dat (124,260 B) and ft891_scope (127,988 B).
+  const stockSpecs = [
+    [0x11802000, 512],
+    [0x11802200, 86528],
+    [0x1181d090, 6856],
+    [0x1181eb60, 132],
+    [0x1181ebe4, 96],
+    [0x11817400, 13836],
+    [0x1181aa10, 9856],
+    [0x11833448, 6364],
+  ];
+  const stock = mk(0x11816f00, stockSpecs);
+  assert.equal(stock.length, 124260);
+  validateDSP(stock);
+  await prepareImage('dsp', { firmware: stock });
+  await flashDsp(radio(), { firmware: stock, dryRun: true });
+
+  const scope = mk(0x11816f00, [...stockSpecs, [0x1183f000, 0x0e88]]);
+  assert.equal(scope.length, 127988);
+  validateDSP(scope);
+  await prepareImage('dsp', { firmware: scope });
+  await flashDsp(radio(), { firmware: scope, dryRun: true });
+
+  // Sections targeting reserved l2_unloaded_low [0x11800000, 0x11802000) must fail loudly.
+  for (const specs of [
+    [[0x11800000, 4], [0x11802000, 4]],
+    [[0x11800020, 16], [0x11802000, 4]],
+    [[0x11801ffc, 4], [0x11802000, 4]],
+    [[0x11801ff8, 16]],
+  ]) {
+    const bad = mk(0x11802000, specs);
+    assert.throws(() => validateDSP(bad), /l2_unloaded_low/);
+    await assert.rejects(flashDsp({}, { firmware: bad }), /l2_unloaded_low/);
+  }
+
+  // Sections targeting outside C6746 L2 SRAM [0x11800000, 0x11840000) must fail loudly.
+  for (const specs of [
+    [[0x11802000, 4], [0x60000000, 4]],
+    [[0x11802000, 4], [0x11840000, 4]],
+    [[0x11802000, 4], [0x1183fffc, 8]],
+    [[0x117ffffc, 8], [0x11802000, 4]],
+  ]) {
+    const bad = mk(0x11802000, specs);
+    assert.throws(() => validateDSP(bad), /outside C6746 L2 SRAM/);
+    await assert.rejects(flashDsp({}, { firmware: bad }), /outside C6746 L2 SRAM/);
+  }
+
+  // Unaligned or overlapping sections fail loudly.
+  assert.throws(() => validateDSP(mk(0x11802002, [[0x11802002, 4]])), /unaligned/);
+  assert.throws(() => validateDSP(mk(0x11802000, [[0x11802000, 6]])), /unaligned/);
+  assert.throws(() => validateDSP(mk(0x11802000, [[0x11802000, 16], [0x11802008, 16]])), /overlapping/);
+
+  // 3-sector NOR ceiling: 144,628 B (ft891_eq size) and exact 196,608 B pass; 196,612 B fails by default, passes with allowOversizeDsp.
+  const eqSized = mk(0x11802000, [[0x11802000, 144628 - 24]]);
+  assert.equal(eqSized.length, 144628);
+  validateDSP(eqSized);
+  const exactCeiling = mk(0x11802000, [[0x11802000, 0x30000 - 24]]);
+  assert.equal(exactCeiling.length, 196608);
+  validateDSP(exactCeiling);
+
+  const oversize = mk(0x11802000, [[0x11802000, 0x30000 - 20]]);
+  assert.equal(oversize.length, 196612);
+  assert.throws(() => validateDSP(oversize), /192 KiB/);
+  await assert.rejects(flashDsp({}, { firmware: oversize }), /192 KiB/);
+  validateDSP(oversize, { allowOversizeDsp: true });
+  await prepareImage('dsp', { firmware: oversize, allowOversizeDsp: true });
 });
 
 test('SFL checks framing, line checksums, bounds and the complete image sum', () => {
@@ -208,4 +279,231 @@ test('a successful read cancels its pending timer', async (t) => {
   assert.deepEqual(await result, Uint8Array.of(6));
   assert.equal(clear.mock.callCount(), 1);
   assert.equal(tr._waiter, null);
+});
+
+function toHex(bytes) {
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function makeLegacyDatPatch(base, mod) {
+  const regions = [];
+  const n = Math.min(base.length, mod.length);
+  let i = 0;
+  while (i < n) {
+    if (base[i] !== mod[i]) {
+      let j = i + 1;
+      while (j < n && base[j] !== mod[j]) j++;
+      regions.push({
+        offset: '0x' + i.toString(16),
+        expect: toHex(base.subarray(i, j)),
+        hex: toHex(mod.subarray(i, j)),
+      });
+      i = j;
+    } else {
+      i++;
+    }
+  }
+  if (mod.length > base.length) {
+    regions.push({
+      offset: '0x' + base.length.toString(16),
+      hex: toHex(mod.subarray(base.length)),
+    });
+  }
+  return regions;
+}
+
+test('parseDSP rejects malformed, unaligned, out-of-L2, and overlapping .dat images', () => {
+  const good = serializeDSP(0x11802000, [{ addr: 0x11802000, data: Uint8Array.of(1, 2, 3, 4, 5, 6, 7, 8) }]);
+  const parsed = parseDSP(good);
+  assert.equal(parsed.entry, 0x11802000);
+  assert.equal(parsed.sections.length, 1);
+
+  const rehash = (b) => {
+    const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    v.setUint32(0, b.length, true);
+    v.setUint32(4, b.subarray(8).reduce((s, x) => (s + x) >>> 0, 0), true);
+    return b;
+  };
+  const mutate = (fn) => { const b = new Uint8Array(good); fn(b, new DataView(b.buffer)); return b; };
+
+  const badCases = [
+    new Uint8Array(8),
+    mutate((b, v) => v.setUint32(0, b.length - 1, true)),
+    mutate((b) => { b[4] ^= 0xff; }),
+    mutate((b, v) => { v.setUint32(8, 0, true); rehash(b); }),
+    mutate((b, v) => { v.setUint32(8, 0x11803000, true); rehash(b); }),
+    rehash(new Uint8Array([...good, 0, 0, 0, 0])),
+    rehash(good.slice(0, -4)),
+    mutate((b, v) => { v.setUint32(8, 0x11802002, true); v.setUint32(16, 0x11802002, true); rehash(b); }),
+    mutate((b, v) => { v.setUint32(8, 0x117ffffc, true); v.setUint32(16, 0x117ffffc, true); rehash(b); }),
+    mutate((b, v) => { v.setUint32(8, 0x1183fffc, true); v.setUint32(16, 0x1183fffc, true); rehash(b); }),
+    serializeDSP(0x11802000, [
+      { addr: 0x11800000, data: new Uint8Array(4) },
+      { addr: 0x11802000, data: new Uint8Array(8) },
+    ]),
+    serializeDSP(0x11802000, [
+      { addr: 0x11801ffc, data: new Uint8Array(4) },
+      { addr: 0x11802000, data: new Uint8Array(8) },
+    ]),
+    serializeDSP(0x11802000, [
+      { addr: 0x11802000, data: new Uint8Array(16) },
+      { addr: 0x11802008, data: new Uint8Array(16) },
+    ]),
+  ];
+  for (const bad of badCases) {
+    assert.throws(() => parseDSP(bad));
+  }
+});
+
+test('DSP dat-l2 solo, dat-l2 stacking, legacy dat lift, overlap errors and 192 KiB ceiling', async () => {
+  const sec0 = new Uint8Array(64).fill(0x11);
+  const sec1 = new Uint8Array(32).fill(0x22);
+  const stock = serializeDSP(0x11802000, [
+    { addr: 0x11802000, data: sec0 },
+    { addr: 0x11810000, data: sec1 },
+  ]);
+  const stockHash = await sha256hex(stock);
+
+  const caveA = new Uint8Array(16).fill(0xa1);
+  const sec0A = new Uint8Array(sec0);
+  sec0A.set([0xaa, 0xbb, 0xcc], 0x10);
+  const wantSoloA = serializeDSP(0x11802000, [
+    { addr: 0x11802000, data: sec0A },
+    { addr: 0x11810000, data: sec1 },
+    { addr: 0x1183e000, data: caveA },
+  ]);
+  const soloAHash = await sha256hex(wantSoloA);
+
+  const patchA = {
+    id: 'mod-a', name: 'Mod A', dsp_release: '02-05', hardware_guard: { min_dsp: '02-05' },
+    targets: {
+      dsp: {
+        format: 'dat-l2', base_name: 'stock.dat', base_size: stock.length,
+        base_sha256: stockHash, result_sha256: soloAHash,
+        sections: [{ address: '0x1183e000', hex: toHex(caveA) }],
+        regions: [{ offset: '0x11802010', expect: '111111', hex: 'aabbcc' }],
+      },
+    },
+  };
+  assert.equal(isTargetStackable(patchA.targets.dsp), true);
+
+  // Solo dat-l2 via applyPatch and applyPatches.
+  const soloRes = await applyPatch(stock, patchA, { target: 'dsp' });
+  assert.deepEqual(soloRes.image, wantSoloA);
+  assert.equal(soloRes.resultHash, soloAHash);
+
+  const caveB = new Uint8Array(12).fill(0xb2);
+  const patchB = {
+    id: 'mod-b', name: 'Mod B',
+    targets: {
+      dsp: {
+        format: 'dat-l2', base_name: 'stock.dat', base_size: stock.length, base_sha256: stockHash,
+        sections: [{ address: '0x1183d000', hex: toHex(caveB) }],
+        regions: [{ offset: '0x11810004', expect: '2222', hex: 'ddee' }],
+      },
+    },
+  };
+
+  // Stack dat-l2 + dat-l2 in BOTH orders.
+  const eA = { patch: patchA, target: 'dsp', name: 'Mod A' };
+  const eB = { patch: patchB, target: 'dsp', name: 'Mod B' };
+  for (const order of [[eA, eB], [eB, eA]]) {
+    const { image: stacked, applied } = await applyPatches(stock, order);
+    assert.equal(applied.length, 2);
+    const p = parseDSP(stacked);
+    assert.equal(p.sections.length, 4);
+    assert.deepEqual([...p.sections[0].data.subarray(0x10, 0x13)], [0xaa, 0xbb, 0xcc]);
+    assert.deepEqual([...p.sections[1].data.subarray(0x04, 0x06)], [0xdd, 0xee]);
+    const byAddr = new Map(p.sections.slice(2).map((s) => [s.addr, s.data]));
+    assert.deepEqual(byAddr.get(0x1183e000), caveA);
+    assert.deepEqual(byAddr.get(0x1183d000), caveB);
+  }
+
+  // Legacy "dat" patch + "dat-l2" patch in BOTH orders.
+  const legacySec0 = new Uint8Array(sec0);
+  legacySec0.set([0x13, 0x9c, 0x60], 0x20);
+  const legacyCave = new Uint8Array(24).fill(0x5a);
+  const legacyMod = serializeDSP(0x11802000, [
+    { addr: 0x11802000, data: legacySec0 },
+    { addr: 0x11810000, data: sec1 },
+    { addr: 0x1183f000, data: legacyCave },
+  ]);
+  const legacyPatch = {
+    id: 'legacy-scope', name: 'Legacy Scope',
+    targets: {
+      dsp: {
+        format: 'dat', base_name: 'stock.dat', base_size: stock.length,
+        result_size: legacyMod.length, base_sha256: stockHash,
+        result_sha256: await sha256hex(legacyMod),
+        regions: makeLegacyDatPatch(stock, legacyMod),
+      },
+    },
+  };
+  assert.equal(isTargetStackable(legacyPatch.targets.dsp), true);
+  const eLegacy = { patch: legacyPatch, target: 'dsp', name: 'Legacy Scope' };
+  for (const order of [[eLegacy, eA], [eA, eLegacy]]) {
+    const { image: stacked } = await applyPatches(stock, order);
+    const p = parseDSP(stacked);
+    assert.equal(p.sections.length, 4);
+    assert.deepEqual([...p.sections[0].data.subarray(0x10, 0x13)], [0xaa, 0xbb, 0xcc]);
+    assert.deepEqual([...p.sections[0].data.subarray(0x20, 0x23)], [0x13, 0x9c, 0x60]);
+    const byAddr = new Map(p.sections.slice(2).map((s) => [s.addr, s.data]));
+    assert.deepEqual(byAddr.get(0x1183f000), legacyCave);
+    assert.deepEqual(byAddr.get(0x1183e000), caveA);
+  }
+
+  // Legacy "dat" missing expect on in-base region is not stackable second.
+  const legacyNoExp = structuredClone(legacyPatch);
+  legacyNoExp.id = 'legacy-noexp';
+  for (const r of legacyNoExp.targets.dsp.regions) delete r.expect;
+  assert.equal(isTargetStackable(legacyNoExp.targets.dsp), false);
+  await assert.rejects(
+    applyPatches(stock, [eA, { patch: legacyNoExp, target: 'dsp', name: 'NoExp' }]),
+    /no "expect" bytes/,
+  );
+
+  // Hook overlap and cave overlap errors.
+  const hookOverlap = {
+    id: 'hook-ov', name: 'Hook Overlap',
+    targets: {
+      dsp: {
+        format: 'dat-l2', base_name: 'stock.dat', base_size: stock.length, base_sha256: stockHash,
+        regions: [{ offset: '0x11802011', expect: '11', hex: '99' }],
+      },
+    },
+  };
+  await assert.rejects(
+    applyPatches(stock, [eA, { patch: hookOverlap, target: 'dsp', name: 'Hook Overlap' }]),
+    /expected|overlaps/,
+  );
+
+  const caveOverlap = {
+    id: 'cave-ov', name: 'Cave Overlap',
+    targets: {
+      dsp: {
+        format: 'dat-l2', base_name: 'stock.dat', base_size: stock.length, base_sha256: stockHash,
+        sections: [{ address: '0x1183e008', hex: toHex(new Uint8Array(16)) }],
+      },
+    },
+  };
+  await assert.rejects(
+    applyPatches(stock, [eA, { patch: caveOverlap, target: 'dsp', name: 'Cave Overlap' }]),
+    /overlaps/,
+  );
+
+  // 192 KiB (0x30000) ceiling rejected by default, allowed with allowOversizeDsp.
+  const bigStock = serializeDSP(0x11802000, [{ addr: 0x11802000, data: new Uint8Array(0x2f000) }]);
+  const bigPatch = {
+    id: 'big', name: 'Big',
+    targets: {
+      dsp: {
+        format: 'dat-l2', base_name: 'big.dat', base_size: bigStock.length,
+        base_sha256: await sha256hex(bigStock),
+        sections: [{ address: '0x11834000', hex: toHex(new Uint8Array(0x2000)) }],
+      },
+    },
+  };
+  await assert.rejects(applyPatch(bigStock, bigPatch, { target: 'dsp' }), /192 KiB/);
+  const okBig = await applyPatch(bigStock, bigPatch, { target: 'dsp', allowOversizeDsp: true });
+  assert.ok(okBig.image.length > 0x30000);
 });

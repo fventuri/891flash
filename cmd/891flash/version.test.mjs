@@ -21,7 +21,7 @@ import {
 function makeDspTable() {
   const data = new Uint8Array(28);
   const put = (off, n) => new DataView(data.buffer).setUint32(off, n, true);
-  put(0, 28); put(8, 0x1000); put(12, 4); put(16, 0x1000); put(20, 1);
+  put(0, 28); put(8, 0x11802000); put(12, 4); put(16, 0x11802000); put(20, 1);
   put(4, data.subarray(8).reduce((sum, b) => sum + b, 0));
   return data;
 }

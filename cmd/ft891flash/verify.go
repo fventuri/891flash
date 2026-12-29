@@ -14,12 +14,16 @@ import (
 
 // Return the exact bytes checked here. Never reopen the file after preflight.
 func prepareImage(path, target, expected string) ([]byte, error) {
+	return prepareImageWithOptions(path, target, expected, false)
+}
+
+func prepareImageWithOptions(path, target, expected string, allowOversizeDSP bool) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	if target == "dsp" {
-		err = validateDSP(data)
+		err = validateDSPImage(data, allowOversizeDSP)
 	} else {
 		err = validateImage(data, target)
 	}

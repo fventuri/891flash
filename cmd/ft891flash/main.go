@@ -811,18 +811,19 @@ func handshakeAndErase(port serial.Port, target string, dryRun bool, switchBaud 
 
 func main() {
 	var (
-		fMain          = flag.Bool("main", false, "Write the MAIN CPU firmware (rear PGM switch LEFT at power-on)")
-		fPanel         = flag.Bool("panel", false, "Write the front-panel firmware ([PWR/LOCK]+[BAND]+[FAST] at power-on)")
-		fDSP           = flag.Bool("dsp", false, "Write the DSP firmware (hold [PWR/LOCK]+[F]+[C] at power-on -> \"DSP WRITE MODE\"; firmware is the raw .dat)")
-		fDry           = flag.Bool("dry-run", false, "Check supplied file and handshake; never erase or write")
-		fPreflight     = flag.Bool("preflight", false, "Check a final image without a serial port")
-		fReadback      = flag.Bool("readback", false, "Compare all programmed MAIN/PANEL bytes (experimental)")
-		fCheckVersions = flag.Bool("check-versions", false, "Query installed MAIN/PANEL/DSP versions over normal-mode CAT and check for downgrade risk")
-		fCatBaud       = flag.Int("cat-baud", 0, "CAT baud rate for --check-versions (0 probes 38400, 19200, 9600, 4800)")
-		fInstalledVer  = flag.String("installed-version", "", "Installed board version VV-RR from Menu 18-01/18-02/18-03 or --check-versions (required for live --dsp writes)")
-		fImageVer      = flag.String("image-version", "", "Target image version VV-RR (optional; defaults to Dec 2022 public version)")
-		expected       string
-		fList          = flag.Bool("list", false, "List available serial ports and exit")
+		fMain             = flag.Bool("main", false, "Write the MAIN CPU firmware (rear PGM switch LEFT at power-on)")
+		fPanel            = flag.Bool("panel", false, "Write the front-panel firmware ([PWR/LOCK]+[BAND]+[FAST] at power-on)")
+		fDSP              = flag.Bool("dsp", false, "Write the DSP firmware (hold [PWR/LOCK]+[F]+[C] at power-on -> \"DSP WRITE MODE\"; firmware is the raw .dat)")
+		fDry              = flag.Bool("dry-run", false, "Check supplied file and handshake; never erase or write")
+		fPreflight        = flag.Bool("preflight", false, "Check a final image without a serial port")
+		fReadback         = flag.Bool("readback", false, "Compare all programmed MAIN/PANEL bytes (experimental)")
+		fCheckVersions    = flag.Bool("check-versions", false, "Query installed MAIN/PANEL/DSP versions over normal-mode CAT and check for downgrade risk")
+		fCatBaud          = flag.Int("cat-baud", 0, "CAT baud rate for --check-versions (0 probes 38400, 19200, 9600, 4800)")
+		fInstalledVer     = flag.String("installed-version", "", "Installed board version VV-RR from Menu 18-01/18-02/18-03 or --check-versions (required for live --dsp writes)")
+		fImageVer         = flag.String("image-version", "", "Target image version VV-RR (optional; defaults to Dec 2022 public version)")
+		fAllowOversizeDSP = flag.Bool("allow-oversize-dsp", false, "Allow DSP .dat images larger than the 192 KiB (0x30000) 3-sector NOR ceiling")
+		expected          string
+		fList             = flag.Bool("list", false, "List available serial ports and exit")
 	)
 	flag.Func("expect-sha256", "Trusted BOARD:SHA256 of the final image", func(value string) error {
 		if value == "" || expected != "" {
@@ -858,7 +859,7 @@ func main() {
 		if targets > 1 {
 			fail("at most one of --main, --panel or --dsp may be combined with --check-versions")
 		}
-		if *fDry || *fPreflight || *fReadback || expected != "" || *fInstalledVer != "" || *fImageVer != "" {
+		if *fDry || *fPreflight || *fReadback || *fAllowOversizeDSP || expected != "" || *fInstalledVer != "" || *fImageVer != "" {
 			fail("--check-versions cannot be combined with flash/preflight flags")
 		}
 		args := flag.Args()
@@ -882,6 +883,9 @@ func main() {
 	if *fReadback && (*fDry || *fPreflight || target == "dsp") {
 		fail("--readback requires a real MAIN or PANEL write")
 	}
+	if *fAllowOversizeDSP && target != "dsp" {
+		fail("--allow-oversize-dsp is only valid with --dsp")
+	}
 	if *fPreflight && *fDry {
 		fail("choose either --preflight or --dry-run")
 	}
@@ -904,7 +908,7 @@ func main() {
 	var firmware []byte
 	var err error
 	if firmwarePath != "" {
-		firmware, err = prepareImage(firmwarePath, target, expected)
+		firmware, err = prepareImageWithOptions(firmwarePath, target, expected, *fAllowOversizeDSP)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "Preflight failed:", err)
 			os.Exit(1)

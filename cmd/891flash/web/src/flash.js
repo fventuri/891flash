@@ -8,7 +8,7 @@
 // ui.progress(fraction 0..1, detail).
 
 import { sleep, hex, hexSpace } from './util.js';
-import { sha256hex } from './patch.js';
+import { DSP_SAFE_MAX_BYTES, parseDSP, sha256hex } from './patch.js';
 
 export const FIRMWARE_SIZE = 0x60000; // 384 KB (MAIN and PANEL)
 export const PUBLIC_BOARD_VERSIONS = Object.freeze({
@@ -65,26 +65,14 @@ function validateImage(data, target) {
     throw new Error(`unsupported ${target} reset vector 0x${vector.toString(16)}`);
 }
 
-function validateDSP(data) {
-  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-  const word = (off) => view.getUint32(off, true);
-  if (data.length <= 12 || word(0) !== data.length) throw new Error('invalid DSP .dat length');
-  if (word(4) !== byteSum(data.subarray(8))) throw new Error('DSP .dat checksum mismatch');
-  const entry = word(8);
-  let loaded = false;
-  for (let off = 12; off + 4 <= data.length;) {
-    const size = word(off);
-    if (size === 0) {
-      if (off + 4 !== data.length || !entry || entry === 0xffffffff || !loaded)
-        throw new Error('invalid DSP entry point or terminator');
-      return;
-    }
-    if (off + 8 + size > data.length) throw new Error('truncated DSP section');
-    const addr = word(off + 4);
-    if (entry >= addr && entry < addr + size) loaded = true;
-    off += 8 + size;
+export function validateDSP(data, { allowOversizeDsp = false } = {}) {
+  parseDSP(data);
+  if (data.length > DSP_SAFE_MAX_BYTES && !allowOversizeDsp) {
+    throw new Error(
+      `DSP .dat image is ${data.length} bytes (0x${data.length.toString(16)}), exceeding the 192 KiB ` +
+      `(0x${DSP_SAFE_MAX_BYTES.toString(16)}, 3-sector) hardware-proven NOR ceiling by ${data.length - DSP_SAFE_MAX_BYTES} bytes`,
+    );
   }
-  throw new Error('missing DSP terminator');
 }
 
 export function parseBoardVersion(raw) {
@@ -137,7 +125,7 @@ export function checkBoardDowngrade(target, installedVersion, { imageVersion = '
 // Snapshot the final composition before any asynchronous work. The bytes we
 // hash are the same private copy sent to the writer and compared on readback.
 export async function prepareImage(target, opts) {
-  const { firmware, expected = '', dryRun, readback, installedVersion = '', imageVersion = '' } = opts;
+  const { firmware, expected = '', dryRun, readback, installedVersion = '', imageVersion = '', allowOversizeDsp = false } = opts;
   const ui = makeUI(opts.ui);
   if (readback && (dryRun || target === 'dsp'))
     throw new Error('Readback requires a real MAIN or PANEL write');
@@ -151,7 +139,7 @@ export async function prepareImage(target, opts) {
   // the image after the digest check. Only accept byte arrays and copy them.
   if (!(firmware instanceof Uint8Array)) throw new Error('Firmware must be a Uint8Array');
   const image = new Uint8Array(firmware);
-  if (target === 'dsp') validateDSP(image);
+  if (target === 'dsp') validateDSP(image, { allowOversizeDsp });
   else validateImage(image, target);
   const digest = await sha256hex(image);
   if (installedVersion || imageVersion) checkBoardDowngrade(target, installedVersion, { imageVersion, imageSha256: digest });

@@ -1,0 +1,4 @@
+from_hex	to_hex	size_bytes	patch	notes
+0x1183A000	0x1183C400	9216	FT-891 DSP-FFT Scope (ZS CAT)	DEST 1024-complex float32 FFT buffer (0x1183A000..0x1183C000) + SPECBUF/ACCUM 256-float32 accumulator (0x1183C000..0x1183C400)
+0x1183E780	0x1183E800	128	FT-891 RX Audio Equalizer (16-band graphic EQ)	SIG_ADDR uninitialized eqpar inter-band float32 scratch (32 x 4 B)
+0x1183FF00	0x11840000	256	FT-891 DSP-FFT Scope (ZS CAT)	virtual peek-trigger address window (MAGIC..MAGIC4, CCADDR 0x1183FF40..0x1183FF7F; do not place code or RAM here)
