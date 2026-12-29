@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
@@ -39,24 +38,48 @@ func prepareImage(path, target, expected string) ([]byte, error) {
 }
 
 // Only called after the final programming ACK, on the same open port.
-func verifyProgrammed(port serial.Port, image []byte, readback bool) error {
-	if err := stepCompletion(port, byteSum(image)); err != nil {
+func (r *mcuReport) verifyProgrammed(port serial.Port, image []byte) error {
+	r.Phase = "completion"
+	if (r.Target != "main" && r.Target != "panel") || !r.Readback {
+		return fmt.Errorf("unsupported verification mode; each MCU requires --readback")
+	}
+	// A malformed completion is terminal. A different but well-framed
+	// total still permits the requested same-session byte comparison.
+	reported, err := stepCompletion(port)
+	if err != nil {
 		return err
 	}
-	if !readback {
-		fmt.Println("User MAT checksum only; flash contents were not read back.")
-		return nil
+	r.ReportedSum = &reported
+	delta := int64(reported) - int64(r.RawSum)
+	r.SumDelta = &delta
+	sums := fmt.Sprintf("User MAT 0x%08X, raw image 0x%08X, expected 0x%08X (%s)", reported, r.RawSum, r.ExpectedSum, r.SumRule)
+	fmt.Println("  " + sums)
+	if err := r.verifyReadback(port, image); err != nil {
+		return fmt.Errorf("%s; %w", sums, err)
 	}
+	const result = "Readback matched all 384 KiB byte for byte."
+	r.Phase = "verification"
+	if reported != r.ExpectedSum {
+		return fmt.Errorf("%s User MAT sum mismatch: %s. Verification unresolved; stop. Do not retry or advance boards.", result, sums)
+	}
+	fmt.Println(result)
+	return nil
+}
+
+func (r *mcuReport) verifyReadback(port serial.Port, image []byte) error {
+	r.Phase = "readback"
+	start := time.Now()
+	defer func() { r.ReadbackMS = time.Since(start).Milliseconds() }()
 	fmt.Println("Experimental User MAT readback; keep power on until complete.")
 	for addr := 0; addr < firmwareSize; addr += readSize {
-		if err := compareBlock(port, addr, image[addr:addr+readSize]); err != nil {
-			return fmt.Errorf("programmed and checksum matched, but readback failed at 0x%05X: %w", addr, err)
+		if err := r.compareBlock(port, addr, image[addr:addr+readSize]); err != nil {
+			return fmt.Errorf("readback failed at 0x%05X: %w", addr, err)
 		}
-		if (addr+readSize)%(32*readSize) == 0 {
+		r.MatchedBytes = addr + readSize
+		if r.MatchedBytes%(32*readSize) == 0 {
 			fmt.Printf("  Read back %d / %d bytes\n", addr+readSize, firmwareSize)
 		}
 	}
-	fmt.Println("User MAT readback matched all 384 KiB byte for byte.")
 	return nil
 }
 
@@ -64,7 +87,7 @@ func verifyProgrammed(port serial.Port, image []byte, readback bool) error {
 // count. Never allocate or read based on an untrusted count from the device.
 const readSize = 1024
 
-func compareBlock(port serial.Port, addr int, want []byte) error {
+func (r *mcuReport) compareBlock(port serial.Port, addr int, want []byte) error {
 	req := []byte{0x52, 9, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0} // User MAT, address, count, checksum
 	binary.BigEndian.PutUint32(req[3:7], uint32(addr))
 	binary.BigEndian.PutUint32(req[7:11], readSize)
@@ -103,8 +126,12 @@ func compareBlock(port serial.Port, addr int, want []byte) error {
 	if checksum(marker)+checksum(count)+checksum(body) != 0 {
 		return fmt.Errorf("bad read reply checksum")
 	}
-	if !bytes.Equal(body[:readSize], want) {
-		return fmt.Errorf("flash data mismatch")
+	for i, b := range want {
+		if body[i] != b {
+			offset := addr + i
+			r.MatchedBytes, r.MismatchOffset = offset, &offset
+			return fmt.Errorf("flash data mismatch at 0x%05X", offset)
+		}
 	}
 	return nil
 }

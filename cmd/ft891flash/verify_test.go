@@ -54,6 +54,7 @@ type readbackPort struct {
 	data       []byte
 	fault      string
 	sumChecked bool
+	sumReply   []byte
 	next       int
 }
 
@@ -78,10 +79,16 @@ func (p *readbackPort) Write(req []byte) (int, error) {
 			p.t.Fatal("expected sum before readback")
 		}
 		p.sumChecked = true
+		if p.sumReply != nil {
+			p.in.Reset(p.sumReply)
+			return len(req), nil
+		}
 		b := []byte{0x5b, 4, 0, 0, 0, 0}
-		// High half = end address >> 8, low half = User-MAT checksum.
-			binary.BigEndian.PutUint16(b[2:], uint16(len(p.data)>>8))
-			binary.BigEndian.PutUint16(b[4:], uint16(byteSum(p.data)))
+		// Independent fixed totals for the synthetic stock PANEL case.
+		binary.BigEndian.PutUint32(b[2:], 0x076605cc)
+		if p.fault == "raw" {
+			binary.BigEndian.PutUint32(b[2:], 0x056805cc)
+		}
 		if p.fault == "sum" {
 			b[5]++
 		}
@@ -109,6 +116,9 @@ func (p *readbackPort) Write(req []byte) (int, error) {
 		b = b[:len(b)-1]
 	case "checksum":
 		b[len(b)-1]++
+	case "wrong byte":
+		b[5]++
+		b[len(b)-1]-- // valid packet, wrong data
 	case "corruption":
 		if p.next == len(p.data) {
 			b[1027]++
@@ -118,13 +128,83 @@ func (p *readbackPort) Write(req []byte) (int, error) {
 	p.in.Reset(b)
 	return len(req), nil
 }
-func TestReadback(t *testing.T) {
-	image := bytes.Repeat([]byte{0x35}, firmwareSize)
+
+// Synthetic MAIN with the exact aggregate in ft-891-firmware-study#190.
+// Neither the incident image nor any bytes above it are needed.
+func TestMainCompletion(t *testing.T) {
+	image := make([]byte, firmwareSize)
+	binary.BigEndian.PutUint32(image, 0x7c8)
+	image[firmwareSize-1] = 255 // allow compensating changes in the last two bytes
+	for i, left := 4, 0x03f60950-7-200-255; left > 0; i++ {
+		image[i] = byte(min(left, 255))
+		left -= int(image[i])
+	}
+	valid := reply(0x5b, 4, 5, 0xf4, 9, 0x50)
+	bad := bytes.Clone(valid)
+	bad[6]++
+	for _, tc := range []struct {
+		fault string
+		sum   []byte
+		want  string
+		read  int
+	}{
+		{"exact", valid, "", firmwareSize},
+		{"raw only", reply(0x5b, 4, 3, 0xf6, 9, 0x50), "sum mismatch", firmwareSize},
+		{"off by one", reply(0x5b, 4, 5, 0xf4, 9, 0x51), "sum mismatch", firmwareSize},
+		{"disabled", valid, "requires --readback", 0},
+		{"wrong byte", valid, "flash data mismatch", 1024},
+		{"corruption", valid, "flash data mismatch", firmwareSize},
+		{"unsupported", valid, "unsupported", 1024},
+		{"short data", valid, "truncated", 1024},
+		{"malformed", bad, "checksum", 0},
+		{"short", valid[:6], "truncated", 0},
+		{"no reply", []byte{}, "timeout", 0},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
+			p := &readbackPort{testPort: portWith(nil), t: t, data: image, fault: tc.fault, sumReply: tc.sum}
+			r := newReport("main", image, false, tc.fault != "disabled", false)
+			err := r.verifyProgrammed(p, image)
+			if tc.fault == "exact" && (r.MatchedBytes != firmwareSize || r.SumDelta == nil || *r.SumDelta != 0x01fe0000) {
+				t.Fatalf("lost readback: %+v", r)
+			}
+			if tc.fault == "corruption" && (r.MismatchOffset == nil || *r.MismatchOffset != firmwareSize-2) {
+				t.Fatalf("lost mismatch: %+v", r)
+			}
+			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) || p.next != tc.read {
+				t.Fatalf("got %v after %d bytes", err, p.next)
+			}
+			if err != nil && p.sumChecked && bytes.Equal(tc.sum, valid) && !strings.Contains(err.Error(), "User MAT 0x05F40950, raw image 0x03F60950") {
+				t.Fatalf("lost sum evidence: %v", err)
+			}
+		})
+	}
+}
+
+func TestReadbackRequiredBeforeConnecting(t *testing.T) {
+	for target, vector := range map[string]uint32{"main": 0x7c8, "panel": 0x10f6} {
+		image := make([]byte, firmwareSize)
+		binary.BigEndian.PutUint32(image, vector)
+		r := newReport(target, image, false, false, false)
+		if err := r.writeFirmware("", image); err == nil || !strings.Contains(err.Error(), "requires --readback") || r.Phase != "preflight" {
+			t.Fatalf("%s: %v", target, err)
+		}
+	}
+}
+
+func TestPanelReadback(t *testing.T) {
+	// Match stock PANEL's aggregate only. No hardware sum has been observed.
+	image := make([]byte, firmwareSize)
+	binary.BigEndian.PutUint32(image, 0x10f6)
+	image[firmwareSize-1] = 255
+	for i, left := 4, 0x056805cc-16-246-255; left > 0; i++ {
+		image[i] = byte(min(left, 255))
+		left -= int(image[i])
+	}
 	for _, tc := range []struct {
 		fault, want string
 		read        int
 	}{
-		{"valid", "", firmwareSize}, {"disabled", "", 0}, {"sum", "sum mismatch", 0},
+		{"valid", "", firmwareSize}, {"raw", "sum mismatch", firmwareSize}, {"sum", "sum mismatch", firmwareSize},
 		{"unsupported", "unsupported", 1024}, {"timeout", "timeout", 1024}, {"short count", "truncated", 1024},
 		{"oversize", "invalid read count", 1024}, {"short data", "truncated", 1024},
 		{"missing checksum", "truncated", 1024}, {"checksum", "reply checksum", 1024},
@@ -132,7 +212,11 @@ func TestReadback(t *testing.T) {
 	} {
 		t.Run(tc.fault, func(t *testing.T) {
 			p := &readbackPort{testPort: portWith(nil), t: t, data: image, fault: tc.fault}
-			err := verifyProgrammed(p, image, tc.fault != "disabled")
+			r := newReport("panel", image, false, true, false)
+			err := r.verifyProgrammed(p, image)
+			if r.ExpectedSum != 0x076605cc || r.RawSum != 0x056805cc || (err == nil && r.MatchedBytes != firmwareSize) {
+				t.Fatalf("unexpected report %+v", r)
+			}
 			if (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}

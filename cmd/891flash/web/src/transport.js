@@ -17,6 +17,12 @@ export class WebSerialTransport {
   /** @param {SerialPort} port a port from navigator.serial.requestPort() */
   constructor(port) {
     this.port = port;
+    // A disconnect permanently retires this session, including during the
+    // close/open interval Web Serial requires for the baud change.
+    this._disconnect = () => {
+      this._lost = new Error('Serial port disconnected');
+      this._waiter?.();
+    };
     this._reader = null;
     this._writer = null;
     this._pumping = false;
@@ -25,11 +31,14 @@ export class WebSerialTransport {
   }
 
   async open(baud) {
+    this.port.addEventListener?.('disconnect', this._disconnect);
+    if (this._lost) throw this._lost;
     await this.port.open({ baudRate: baud, ...LINE });
     this._start();
   }
 
   _start() {
+    if (this._lost) throw this._lost;
     this._readError = null;
     this.buf = new Uint8Array(0);
     this._waiter = null;
@@ -59,6 +68,7 @@ export class WebSerialTransport {
   }
 
   async send(bytes) {
+    if (this._lost || this._readError) throw this._lost || this._readError;
     await this._writer.write(bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes));
   }
 
@@ -68,7 +78,7 @@ export class WebSerialTransport {
   async readExactly(n, timeoutMs) {
     const deadline = performance.now() + timeoutMs;
     while (this.buf.length < n) {
-      if (this._readError) throw this._readError;
+      if (this._lost || this._readError) throw this._lost || this._readError;
       const rem = deadline - performance.now();
       if (rem <= 0) break;
       await new Promise((res) => {
@@ -81,6 +91,7 @@ export class WebSerialTransport {
         this._waiter = wake;
       });
     }
+    if (this._lost) throw this._lost;
     if (this.buf.length < n) return null;
     const out = this.buf.slice(0, n);
     this.buf = this.buf.slice(n);
@@ -110,11 +121,13 @@ export class WebSerialTransport {
     await this._teardown();
     await this.port.close();
     await sleep(50);
+    if (this._lost || this._readError) throw this._lost || this._readError;
     await this.port.open({ baudRate: baud, ...LINE });
     this._start();
   }
 
   async close() {
+    this.port.removeEventListener?.('disconnect', this._disconnect);
     await this._teardown();
     try { await this.port.close(); } catch (_) {}
   }

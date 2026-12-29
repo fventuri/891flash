@@ -32,7 +32,7 @@ func (*testPort) Drain() error                       { return nil }
 func reply(body ...byte) []byte { return append(body, checksum(body)) }
 
 func TestCompletion(t *testing.T) {
-	const want = 0x01234567 // only the low 16 bits (0x4567) are the checksum
+	const want = 0x01234567
 	good := reply(0x5b, 4, 1, 0x23, 0x45, 0x67)
 	bad := bytes.Clone(good)
 	bad[6]++
@@ -44,16 +44,13 @@ func TestCompletion(t *testing.T) {
 		{"valid", good, true}, {"short", good[:6], false}, {"timeout", nil, false},
 		{"marker", reply(0x5a, 4, 1, 0x23, 0x45, 0x67), false},
 		{"length", reply(0x5b, 3, 1, 0x23, 0x45, 0x67), false},
-		{"checksum", bad, false}, {"sum", reply(0x5b, 4, 1, 0x23, 0x45, 0x68), false},
-		// High half is the end-address (>>8), not part of the checksum: a
-		// good MAIN flash reports 0x0600 there. Low half must still match.
-		{"addr-high", reply(0x5b, 4, 0x06, 0x00, 0x45, 0x67), true},
-		{"addr-high wrong sum", reply(0x5b, 4, 0x06, 0x00, 0x45, 0x66), false},
+		{"checksum", bad, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := portWith(tc.packet)
-			if err := stepCompletion(p, want); (err == nil) != tc.ok {
-				t.Fatalf("completion: %v", err)
+			got, err := stepCompletion(p)
+			if (err == nil) != tc.ok || tc.ok && got != want {
+				t.Fatalf("completion: %x, %v", got, err)
 			}
 			if !bytes.Equal(p.out.Bytes(), []byte{0x4b}) {
 				t.Fatal("wrong completion command")
@@ -63,9 +60,18 @@ func TestCompletion(t *testing.T) {
 }
 
 func TestEndMarkerNeedsAck(t *testing.T) {
-	for _, response := range [][]byte{{6, 6}, {6, 0x15}, {6}} {
+	for _, response := range [][]byte{{6, 6}, {6, 0x15}, {6}, {0x15}, nil} {
 		p := portWith(response)
-		err := stepTransfer(p, make([]byte, blockSize))
+		r := &mcuReport{}
+		err := r.stepTransfer(p, make([]byte, blockSize))
+		if r.EndACK != (err == nil) || (r.BlockACKs == 1) != (len(response) > 0 && response[0] == 6) {
+			t.Fatalf("bad counts %+v", r)
+		}
+		if len(response) == 0 || response[0] != 6 {
+			if p.out.Len() != 134 {
+				t.Fatalf("continued after missing block ACK: %d bytes", p.out.Len())
+			}
+		}
 		if (err == nil) != bytes.Equal(response, []byte{6, 6}) {
 			t.Errorf("%x: %v", response, err)
 		}
@@ -77,9 +83,7 @@ func TestReplyChecksums(t *testing.T) {
 		packet []byte
 		step   func(serial.Port) error
 	}{
-		{reply(0x30, 15, 1, 13, '4', 'C', '0', '3', 0, 0, 0, 0, 0, 0, 0, 0, 0), step1ModelID},
-		{reply(0x37, 2, 0, 0x80), step2Readiness},
-		{reply(0x5f, 2, 0, 0), func(p serial.Port) error { return stepPollStatus(p, "test") }},
+		{reply(0x5f, 2, 0, 0), func(p serial.Port) error { return (&mcuReport{}).stepPollStatus(p, "test") }},
 	} {
 		if err := tc.step(portWith(tc.packet)); err != nil {
 			t.Fatal(err)

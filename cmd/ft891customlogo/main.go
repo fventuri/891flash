@@ -25,7 +25,7 @@
 // Yaesu firmware needed to make or share it (the offset, stock hash and original
 // logo bytes are built in); apply it in the 891flash web app or with ft891patch.
 // "patchbin" is the legacy path that splices the logo into a copy of a panel .bin,
-// then flash:  ft891flash --panel /dev/ttyUSB0 PANEL_custom.bin
+// then flash:  ft891flash --panel --readback /dev/ttyUSB0 PANEL_custom.bin
 package main
 
 import (
@@ -277,7 +277,7 @@ func cmdPatchBin(args []string) error {
 	}
 	fmt.Printf("patched logo at 0x%05X: %d/%d bytes changed.\n", logoOff, changed, blobSize)
 	fmt.Printf("-> %s (%d B). No panel checksum to recompute.\n", *out, len(data))
-	fmt.Printf("   flash: ft891flash --panel /dev/ttyUSB0 %s\n", *out)
+	fmt.Printf("   flash: ft891flash --panel --readback /dev/ttyUSB0 %s\n", *out)
 	return nil
 }
 
@@ -387,6 +387,6 @@ built in. Apply it in the 891flash web app (step 4) or with ft891patch.
 'decode' extracts a logo as an editing template (the built-in stock logo if no
 --in is given). 'encode' emits the raw 184-byte blob.
 'patchbin' is the legacy path: splice a PNG into a copy of the panel image (size
-stays 393216 B, no checksum), then  ft891flash --panel /dev/ttyUSB0 PANEL_custom.bin
+stays 393216 B, no checksum), then  ft891flash --panel --readback /dev/ttyUSB0 PANEL_custom.bin
 `)
 }
