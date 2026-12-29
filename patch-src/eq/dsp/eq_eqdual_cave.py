@@ -65,7 +65,17 @@ else:
     GAINTAB = 0x1183E220    # graphic int8->float (after PARAM's 0x208-byte block)
     CODE_TOP = PARAM        # legacy: code must end below the low PARAM block
     GAINTAB_TOP = PCOEF
-    OUT = "AH065_V0205_eqdual.dat"
+    OUT = os.environ.get("EQ_OUT", "AH065_V0205_eqdual_guardonly_nr_mbx.dat")
+
+# --- MAIN->DSP parametric-DESIGN mailbox (non-reloc only: lives in the free L2 gap above SIG,
+#   0x1183E800..transport(0x1183F000)).  eqpar_poll (eqpar_cave.c) + eqpar_design (eqpar_design.c)
+#   are compiled C placed as code at EQDESIGN_ADDR; the 420 B Q/gain LUT blob and the 8-byte mailbox
+#   sit above them.  MAIN pushes (band,f0,qi,gi)+flag; the dispatcher polls once/block and designs
+#   COEF[band] in-block (atomic coeff swap).  RELOC has no free gap, so the feature is non-reloc only.
+DESIGN = not RELOC
+EQDESIGN_ADDR = 0x1183E800   # eqpar_poll + eqpar_design code (must end before EQLUT_ADDR)
+EQLUT_ADDR    = 0x1183EC00   # baked LUT blob: INV2Q +0, AMP +28, AMPINV +352 (676 B)  <- eqpar_cave.c
+MBX_ADDR      = 0x1183EF00   # 8-byte mailbox {flag,band,f0lo,f0hi,qi,gi}             <- eqpar_cave.c
 # The HAND-ASM eqpar (true serial RBJ cascade) was 9 KB and did not fit beside the 8 KB graphic
 # kernel; a below-cave RELOCATION ran but was NOT robust to concurrent H8S->DSP pokes (sticky
 # silence on any ZE4/ZE5 during MODE=2, 2026-12-19).  gen_eqpar_asm.py is now delay-slot-tightened
@@ -181,6 +191,15 @@ MODEb:
 """ + warr("B0arr",b0)+warr("B1arr",b1)+warr("B2arr",b2)+warr("NA1arr",na1) \
     + warr("NA2arr",na2)+warr("Garr",z16)+warr("Y1arr",z16)+warr("Y2arr",z16) \
     + "XHarr:\n\t.word 0x00000000, 0x00000000\n\t.end\n"
+if DESIGN:
+    # poll the design mailbox (C: eqpar_poll) at the very top of cave_entry, before the MODE branch.
+    # Same clobber set as the existing eq16u call (ret_eq restores the stock-saved regs), so safe.
+    POLL = ("\tMVKL\t.S2\tcep_ret, B3\n\tMVKH\t.S2\tcep_ret, B3\n"
+            "\tB\t.S2\teqpar_poll\n\tNOP\t5\ncep_ret:\n")
+    shim = shim.replace("\t.ref\tRET\n", "\t.ref\tRET\n\t.ref\teqpar_poll\n", 1)
+    shim = shim.replace("cave_entry:\n\tMVKL\t.S1\tMODEb, A0",
+                        "cave_entry:\n" + POLL + "\tMVKL\t.S1\tMODEb, A0", 1)
+    assert "eqpar_poll" in shim and "cep_ret:" in shim, "poll glue not injected"
 open(os.path.join(SCR,"shim.asm"),"w").write(shim)
 
 # ---- 4) compile ----
@@ -192,6 +211,20 @@ run([CL6X,"-mv6740","-O3","-mi100000","--symdebug:none","-c","eq16u.c"], cwd=SCR
 # verified BIT-EXACT vs eqpar_golden.asm by eqpar_src/verify_eqpar.py (same C6x sim) before every
 # flash, and is 6880 B so it links IN-WINDOW into .cave (below).  cl6x just assembles it.
 run([CL6X,"-mv6740","-c","eqpar.asm"], cwd=SCR)
+# DESIGN mailbox C units: eqpar_design (pointer-arg LUTs, no static data) + eqpar_poll (fixed L2 addrs).
+# --mem_model:data=far = absolute data addressing (insurance vs any compiler .const; DP-independent).
+if DESIGN:
+    defh = run([sys.executable, os.path.join(HERE,"eqpar_src","eqpar_design.py"), "--emit-defines"])
+    open(os.path.join(SCR,"eqpar_design_def.h"),"w").write(defh)
+    shutil.copy(os.path.join(HERE,"eqpar_src","eqpar_design.c"), os.path.join(SCR,"eqpar_design.c"))
+    shutil.copy(os.path.join(HERE,"eqpar_src","eqpar_cave.c"),   os.path.join(SCR,"eqpar_cave.c"))
+    TI_INC = os.path.dirname(TI)+"/include"   # for c6x.h (_rcpsp intrinsic)
+    run([CL6X,"-mv6740","-O2","-DEQP_CAVE","--include_path="+TI_INC,"--mem_model:data=far","--symdebug:none","-c","eqpar_design.c"], cwd=SCR)
+    run([CL6X,"-mv6740","-O2","-DEQP_CAVE","--include_path="+TI_INC,"--mem_model:data=far","--symdebug:none","-c","eqpar_cave.c"], cwd=SCR)
+    lutbin = os.path.join(SCR,"eqpar_lut.bin")
+    run([sys.executable, os.path.join(HERE,"eqpar_src","eqpar_design.py"), "--emit-bin", lutbin])
+    lutblob = open(lutbin,"rb").read()
+    assert len(lutblob)==676, "LUT blob size %d != 676" % len(lutblob)
 run([CL6X,"-mv6740","-c","shim.asm"], cwd=SCR)
 
 # ---- 5) link: code @CAVE_LOAD ; data sections at fixed addrs ----
@@ -199,14 +232,24 @@ run([CL6X,"-mv6740","-c","shim.asm"], cwd=SCR)
 # dispatcher's `B eqpar` and eqpar's `B B3`->ret_eq are both FORWARD branches inside the cave
 # (L1P-safe; no backward re-fetch).  The delay-slot-tightened + register-rotated hand-asm (6880 B,
 # verify_eqpar.py bit-exact vs golden) fits beside the 8 KB graphic kernel in the 16 KB window.
-open(os.path.join(SCR,"cave.cmd"),"w").write(
-    "RET = 0x%08X;\n-e cave_entry\nSECTIONS\n{\n"
-    "  .cave   0x%08X : { shim.obj(.caveentry) eq16u.obj(.text) eqpar.obj(.text) shim.obj(.cavetail) }\n"
-    "  .parcoef 0x%08X : { shim.obj(.parcoef) }\n"
-    "  .modebyte 0x%08X : { shim.obj(.modebyte) }\n"
-    "  .eqparam 0x%08X : { shim.obj(.eqparam) }\n}\n"
-    % (RET_ADDR, CAVE_LOAD, PCOEF, MODE_ADDR, PARAM))
-run([LNK6X,"-q","--rom_model","shim.obj","eq16u.obj","eqpar.obj","cave.cmd","-o","cave.elf"], cwd=SCR)
+design_sec = ""
+design_objs = []
+if DESIGN:
+    # design code (eqpar_poll + eqpar_design, with any .const) placed in the free gap at EQDESIGN_ADDR
+    design_sec = ("  .eqdesign 0x%08X : { eqpar_cave.obj(.text) eqpar_design.obj(.text) }\n"
+                  % EQDESIGN_ADDR)
+    design_objs = ["eqpar_cave.obj","eqpar_design.obj"]
+cave_cmd = (
+    ("RET = 0x%08X;\n-e cave_entry\nSECTIONS\n{\n"
+     "  .cave   0x%08X : { shim.obj(.caveentry) eq16u.obj(.text) eqpar.obj(.text) shim.obj(.cavetail) }\n"
+     % (RET_ADDR, CAVE_LOAD))
+    + design_sec
+    + ("  .parcoef 0x%08X : { shim.obj(.parcoef) }\n"
+       "  .modebyte 0x%08X : { shim.obj(.modebyte) }\n"
+       "  .eqparam 0x%08X : { shim.obj(.eqparam) }\n}\n"
+       % (PCOEF, MODE_ADDR, PARAM)))
+open(os.path.join(SCR,"cave.cmd"),"w").write(cave_cmd)
+run([LNK6X,"-q","--rom_model","shim.obj","eq16u.obj","eqpar.obj"]+design_objs+["cave.cmd","-o","cave.elf"], cwd=SCR)
 
 # ---- 6) verify key symbol placements ----
 syms = run([TI+"/nm6x", os.path.join(SCR,"cave.elf")])
@@ -217,6 +260,10 @@ assert sym("MODEb")==MODE_ADDR,    "MODEb @0x%x != 0x%x" % (sym("MODEb"), MODE_A
 assert sym("Garr")==PARAM+0x140,   "Garr @0x%x != 0x%x" % (sym("Garr"), PARAM+0x140)
 print("COEFarr @0x%x  STarr @0x%x  MODEb @0x%x  Garr @0x%x  OK"
       % (sym("COEFarr"), sym("STarr"), sym("MODEb"), sym("Garr")))
+if DESIGN:
+    assert sym("eqpar_poll") >= EQDESIGN_ADDR and sym("eqpar_design") >= EQDESIGN_ADDR, \
+        "design code not in gap: eqpar_poll @0x%x eqpar_design @0x%x" % (sym("eqpar_poll"), sym("eqpar_design"))
+    print("eqpar_poll @0x%x  eqpar_design @0x%x  (design mailbox)" % (sym("eqpar_poll"), sym("eqpar_design")))
 
 # ---- 7) extract section binaries ----
 def extract(sec, fn):
@@ -234,6 +281,15 @@ assert PCOEF+len(parcoef) <= MODE_ADDR,  "parcoef overruns MODE"
 assert MODE_ADDR+1 <= SIG_ADDR,          "MODE overruns eqpar SIG scratch"
 assert SIG_ADDR+32*4 <= (PARAM if RELOC else T.CAVE), "eqpar SIG scratch overruns %s" % ("PARAM" if RELOC else "transport")
 assert len(modeb)==1 and modeb[0]==0,    "MODE default must be 0"
+if DESIGN:
+    eqdesign = extract("eqdesign","eqdesign.bin")
+    mbx = b"\x00"*8     # mailbox boots idle (flag=0) so no spurious design at power-on
+    print("design code %d B @0x%x..0x%x ; LUT %d B @0x%x ; mailbox @0x%x"
+          % (len(eqdesign), EQDESIGN_ADDR, EQDESIGN_ADDR+len(eqdesign), len(lutblob), EQLUT_ADDR, MBX_ADDR))
+    assert SIG_ADDR+32*4 <= EQDESIGN_ADDR,            "SIG scratch overruns design code"
+    assert EQDESIGN_ADDR+len(eqdesign) <= EQLUT_ADDR, "design code 0x%x overruns LUT (0x%x)" % (EQDESIGN_ADDR+len(eqdesign), EQLUT_ADDR)
+    assert EQLUT_ADDR+len(lutblob)     <= MBX_ADDR,   "LUT overruns mailbox"
+    assert MBX_ADDR+len(mbx)           <= T.CAVE,     "mailbox overruns transport"
 
 # ---- 8) baked GAINTAB (256 float32) ----
 gaintab = b"".join(struct.pack("<f", v) for v in D.gain_table())
@@ -262,12 +318,15 @@ blobs = [("kernel.bin",kernel,CAVE_LOAD),
          ("param.bin",param,PARAM),
          ("transport.bin",transport,T.CAVE),
          ("vars.bin",b"\x00"*T.VARS_LEN,T.VARS_ADDR)]
-# intermediate blobs go in SCRATCH, not the source tree
-for name,data,_ in blobs: open(os.path.join(SCR,"eqdual_"+name),"wb").write(data)
+if DESIGN:
+    blobs += [("eqdesign.bin",eqdesign,EQDESIGN_ADDR),
+              ("eqlut.bin",lutblob,EQLUT_ADDR),
+              ("mbx.bin",mbx,MBX_ADDR)]
+for name,data,_ in blobs: open(os.path.join(HERE,"eqdual_"+name),"wb").write(data)
 cur = STOCK
 for i,(name,data,addr) in enumerate(blobs):
     nxt = os.path.join(SCR,"s%d.dat"%i)
-    run([sys.executable,"dsp_dat_tool.py","addrec",cur,nxt,"--addr","0x%x"%addr,"--file",os.path.join(SCR,"eqdual_"+name)], cwd=HERE)
+    run([sys.executable,"dsp_dat_tool.py","addrec",cur,nxt,"--addr","0x%x"%addr,"--file","eqdual_"+name], cwd=HERE)
     cur = nxt
 t2 = os.path.join(SCR,"s_audiohook.dat")
 run([sys.executable,"dsp_dat_tool.py","patch",cur,t2,"--addr","0x%x"%HOOK_ADDR,"--bytes",audio_hook.hex()], cwd=HERE)

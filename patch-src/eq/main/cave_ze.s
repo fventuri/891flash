@@ -5,21 +5,32 @@
 #   ZE0 <m> ;                                        = EQ MODE select  m=0 off/1 graphic/2 param
 #   ZE1 <16*2hex = 32 hex> ;                         = set the 16 band GAINS (int8, 0.25 dB/step)
 #                                                      firmware supplies addr=GAINI8,len=0x10
-#   ZE2 <slot 0-9> ;                                 = SAVE live gains -> FRAM preset slot
-#   ZE3 <slot 0-9> ;                                 = RECALL FRAM preset slot -> live gains (+DSP)
-#   ZE4 <n> <40hex> ;                                = set PARAMETRIC band n (0..2) RBJ coeffs
-#   ZE5 <slot 0-9> ;                                 = SAVE live parametric coeffs -> FRAM slot
-#   ZE6 <slot 0-9> ;                                 = RECALL parametric FRAM slot -> coeffs (+DSP)
+#   ZE2 <slot 0-9> ;                                 = SAVE live gains -> FRAM graphic preset slot
+#   ZE3 <slot 0-9> ;                                 = RECALL FRAM graphic preset -> live gains (+DSP)
+#   ZE4 <n> <8hex> ;                                 = set PARAMETRIC band n (0..2) DESIGN PARAMS
+#                                                      {f0hi,f0lo,qi,gi} -> BANDST, design via mailbox
+#   ZE5 <slot 0-9> ;                                 = SAVE live parametric params -> FRAM slot
+#   ZE6 <slot 0-9> ;                                 = RECALL parametric FRAM slot -> params (+DSP)
+#   ZE7 <n> <40hex> ;                                = RAW-coeff live poke: band n (0..2) 20 B
+#                                                      {b0,b1,b2,a1,a2} f32 LE -> PCOEF (experimental)
 #   ZE9 <8hex addr> <2hex len> <len*2 hex data> ;    = RAW write (arbitrary L2 address)
-#  (renumbered 2026-12-20: mode 5->0, raw 0->9; '5' retired; unknown subchar acks w/o write.)
-# AUTO-MODE coupling (2026-12-20): ZE1/ZE3 auto-engage MODE=1 (graphic); ZE4/ZE6 auto-engage
-#   MODE=2 (parametric); ZE2 SAVES only when MODE==1, ZE5 only when MODE==2, else "?;" (reject).
+#  (2026-12-28: ZE4 now carries {f0,Q-idx,gain} design params, NOT raw coeffs; the old raw-coeff
+#   poke moved to ZE7.  ZE5/ZE6 now share the on-radio parametric preset store -- see below.)
+# AUTO-MODE coupling: ZE1/ZE3 auto-engage MODE=1 (graphic); ZE4/ZE6/ZE7 auto-engage MODE=2
+#   (parametric); ZE2 SAVES only when MODE==1, ZE5 only when MODE==2, else "?;" (reject).
 #   MAIN shadows the DSP MODE in MODESHDW (the poke transport is write-only, no read-back).
-# ZE5/ZE6 mirror ZE2/ZE3 for the parametric cascade: ZE4 stashes the 20-byte coeff blocks it
-#   sends into CURCOEF (3 bands x 20 B = 60 B shadow); ZE5 writes CURCOEF -> parametric FRAM[slot];
-#   ZE6 reads FRAM[slot] -> CURCOEF then relays all 60 B to PCOEF.  Empty param slots seed to
-#   IDENTITY (3x {b0=1,rest=0}) so a recall of an unsaved slot is transparent, not silence.
-# ZE9/ZE1 relay to the DSP poke: [0xFF][0x05][addr b0..b3 LE][len][data0..data(len-1)].
+#
+# PARAMETRIC presets are UNIFIED with the on-radio panel UI (peq_ui.s): both the knobs and the
+#   CAT verbs operate on the SAME {f0(u16 BE),qi,gi}-per-band design params in BANDST (0xff91dc)
+#   and the SAME 'Q'(0x51) FRAM store @0x5F00 (10 slots x 12 B).  So a preset saved over CAT
+#   recalls on the radio and vice-versa, exactly like the graphic presets.  The DSP designs the
+#   RBJ biquad itself from {f0,qi,gi} via the coefficient mailbox @0x1183EF00 -- CAT no longer
+#   ships coefficients for presets.  (ZE7 keeps a write-only raw-coeff path for DSP validation.)
+#   ZE4 -> write BANDST[n], call _peq_sendband(n)   (peq_ui routine; designs that band)
+#   ZE5 -> _peq_framinit (seed/stamp 'Q'), writeN BANDST(12 B) -> FRAM[slot]
+#   ZE6 -> _peq_framinit, readN FRAM[slot] -> BANDST, _peq_sendall (designs all 3 bands),
+#          then request a panel refresh so an open overlay repaints from the recalled BANDST
+# ZE9/ZE1/ZE7 relay to the DSP poke: [0xFF][0x05][addr b0..b3 LE][len][data0..data(len-1)].
 # ZE1 also STASHES the 16 int8 gains it sends into CURGAINS (RAM shadow) so MAIN always knows
 # the live gains; ZE2 writes CURGAINS -> FRAM[slot]; ZE3 reads FRAM[slot] -> CURGAINS then
 # relays it to the DSP exactly like ZE1 (so recall updates both the shadow and the live DSP gains).
@@ -27,22 +38,25 @@
 # GAINS target = GAINI8 in the eq16ze DSP image = 0x1183E140 (PARAM 0x1183E000 + 0x140);
 # the DSP kernel converts int8 (0.25 dB) -> float via GAINTAB@0x1183D000 each ISR.
 #
+# The DSP byte-poke helpers .sendhdr/.send are exported as _eqpoke_hdr/_eqpoke_byte and shared
+#   (via the combined cave link) by eq_ui_mem.s and peq_ui.s -- that is why those three caves
+#   link together.  cave_ze.s reuses peq_ui.s's _peq_sendband/_peq_sendall/_peq_framinit.
+#
 # RAM shadow + FRAM scratch (0xff91xx = stock-unused H8S scratch, same block the scope used):
 #   CURGAINS 0xff9100 (16 B)  live-gain shadow (int8 codes, == GAINI8 contents)
 #   ZSCRATCH 0xff9110 (16 B)  zero buffer used to seed empty graphic FRAM slots
 #   MAGBUF   0xff9120 ( 1 B)  1-byte buffer for the FRAM seed-magic read/write
-#   CURCOEF  0xff9130 (60 B)  live parametric-coeff shadow (3 bands x {b0,b1,b2,na1,na2} f32 LE)
-#   PSCRATCH 0xff9170 (64 B)  identity-coeff buffer used to seed empty parametric FRAM slots
+#   BANDST   0xff91dc (12 B)  live parametric design params (peq_ui.s): 3 x {f0hi,f0lo,qi,gi}
 #
 # FRAM preset store (free block 0x556A-0x7FFF; modekeys owns 0x5600..0x560D):
 #   0x5700            graphic seed-magic 'E' (0x45); absent => slots never initialised
 #   0x5702..0x57A1    graphic: 10 slots x 16 bytes (slot n @ 0x5702 + n*0x10)
-#   0x5C00            parametric seed-magic 'P' (0x50) [>0x5B62, clear of ext. patches]
-#   0x5C40..0x5EBF    parametric: 10 slots x 64 bytes (slot n @ 0x5C40 + n*0x40; 60 B used)
+#   0x5F00            parametric seed-magic 'Q' (0x51); seeded/stamped by peq_ui._peq_framinit
+#   0x5F02..0x5F79    parametric: 10 slots x 12 bytes (slot n @ 0x5F02 + n*12; BANDST layout)
 # FRAM drivers (H8S): readN @0x379C / writeN @0x387C ; r1=addr(word) r2=count(word) er3=RAM buf.
 # They clobber er0-er3 (caller-saved) but preserve er4-er6.
 #   INITFLAG 0xff9122 (4 B)  per-power-cycle "CURGAINS valid" marker (volatile RAM; 0 at power-on)
-#   MODESHDW 0xff9126 (1 B)  shadow of the DSP MODE byte (0/1/2) so ZE2 can gate on MODE==graphic
+#   MODESHDW 0xff9126 (1 B)  shadow of the DSP MODE byte (0/1/2) so ZE2/ZE5 can gate on MODE
 	# ======== zero CURGAINS once per power cycle (first ZE command of this power-on) ========
 	# RAM is indeterminate at power-on; INITFLAG lets us zero the shadow on first touch so a
 	# ZE2 save issued before any ZE1/ZE3 stores flat (matching the baked-flat power-on DSP state),
@@ -58,13 +72,11 @@
 	dec.b	r4l
 	bne	.cz
 	mov.b	#0,@0xff9126:32      ; MODESHDW = 0 (bypass, matches the baked DSP MODE at power-on)
-	mov.l	#0xff9130,er6        ; CURCOEF
-	bsr	.bldident:16         ; CURCOEF = 3x identity biquad (matches baked-identity DSP PCOEF)
 	mov.l	#0x45514730,er0
-	mov.l	er0,@0xff9122:32     ; mark CURGAINS/CURCOEF/MODESHDW initialised for this power cycle
+	mov.l	er0,@0xff9122:32     ; mark CURGAINS/MODESHDW initialised for this power cycle
 .inited:
 	# ======== dispatch on subcommand char @0xff81ca ========
-	# ZE0 = MODE select, ZE9 = RAW write (renumbered 2026-12-20; was ZE5=mode, ZE0=raw).
+	# ZE0 = MODE select, ZE7 = raw-coeff live poke, ZE9 = RAW write.
 	# Each handler reads its operand from 0xff81cb onward, independent of the subchar, so this
 	# dispatch is the only place the numbering lives.  Unknown subchar -> ack only (no write).
 	mov.b	@0xff81ca:32,r0l
@@ -84,18 +96,22 @@
 	bne	.n3
 	jmp	@.recall:24
 .n3:
-	cmp.b	#0x34,r0l            ; '4' = parametric band coeffs (DUAL image)
+	cmp.b	#0x34,r0l            ; '4' = parametric band DESIGN PARAMS {f0,qi,gi} (DUAL image)
 	bne	.n4
 	jmp	@.pband:24
 .n4:
-	cmp.b	#0x35,r0l            ; '5' = SAVE parametric coeffs -> FRAM slot
+	cmp.b	#0x35,r0l            ; '5' = SAVE parametric params -> FRAM slot
 	bne	.n5
 	jmp	@.psave:24
 .n5:
-	cmp.b	#0x36,r0l            ; '6' = RECALL parametric FRAM slot -> coeffs (+DSP)
+	cmp.b	#0x36,r0l            ; '6' = RECALL parametric FRAM slot -> params (+DSP)
 	bne	.n6
 	jmp	@.precall:24
 .n6:
+	cmp.b	#0x37,r0l            ; '7' = RAW-coeff live poke (experimental, DSP validation)
+	bne	.n7
+	jmp	@.praw:24
+.n7:
 	cmp.b	#0x39,r0l            ; '9' = RAW write (arbitrary L2 address)
 	beq	.raw
 	cmp.b	#0x44,r0l            ; 'D' = DUMP (peek DSP L2 memory -> CAT reply)
@@ -267,6 +283,9 @@
 	bsr	.send:16
 	rts
 # ---- send [FF][05][er2 addr LE (consumed)][r3l len] ----
+# Exported for eq_ui_mem.s / peq_ui.s (shared DSP-poke transport, combined cave link).
+	.global	_eqpoke_hdr
+_eqpoke_hdr:
 .sendhdr:
 	mov.b	#0xff,r0l
 	bsr	.send:16
@@ -287,6 +306,8 @@
 	bsr	.send:16
 	rts
 # ---- send one byte (r0l) to the DSP via TDR 0xffff63 (polled, bounded) ----
+	.global	_eqpoke_byte
+_eqpoke_byte:
 .send:
 	mov.w	#0x4000,r6
 .sw:
@@ -345,36 +366,57 @@
 	mov.l	#0xff9120,er3
 	jsr	@0x387c:24           ; writeN magic
 	rts
-# ======== ZE4: set PARAMETRIC band n coeffs (DUAL image) ========
-# ZE4<n><40hex>;  n=0..2 band index; 40 hex = 20 B {b0,b1,b2,a1,a2} float32 LE (host computes RBJ).
-# -> poke DSP COEF @ 0x1183D600 + n*20, len 0x14.  Reuses the .frame relay (no CURGAINS stash).
+# ======== ZE4: set PARAMETRIC band n DESIGN PARAMS {f0,qi,gi} (DUAL image) ========
+# ZE4<n><8hex>;  n=0..2 band index; 8 hex = 4 B {f0hi,f0lo,qi,gi} (BANDST per-band layout).
+# -> write BANDST[n] then _peq_sendband(n) designs COEF[n] on the DSP via the mailbox (peq_ui.s).
+# Shares the live design params with the on-radio knobs; the host sends {f0,Q-idx,gain}, not coeffs.
 .pband:
 	mov.b	@0xff81cb:32,r0l     ; band digit (right after '4')
 	add.b	#0xd0,r0l            ; '0'.. -> 0..
 	cmp.b	#0x03,r0l            ; band 0..2 valid
 	bcc	.pbbad               ; >=3 -> ack only, no write (no mode change)
-	mov.b	r0l,r4l              ; stash n (r4l preserved across .setmode)
 	mov.b	#2,r1l               ; ZE4 (parametric band) implies parametric mode
 	bsr	.setmode:16          ; poke DSP MODE=2 + MODESHDW
-	mov.b	r4l,r0l              ; restore n
+	# decode 4 bytes {f0hi,f0lo,qi,gi} from 8 hex @0xff81cc -> BANDST + n*4
+	mov.b	@0xff81cb:32,r0l     ; band digit again (0..2, already validated)
+	add.b	#0xd0,r0l
 	extu.w	r0
-	extu.l	er0                  ; er0 = n
-	mov.l	er0,er2
-	shll.l	#2,er2               ; 4n
-	add.l	er0,er2              ; 5n
-	shll.l	#2,er2               ; er2 = 20n
-	mov.l	er2,er1              ; er1 = 20n
-	mov.l	#0x1183e640,er0      ; PCOEF base
-	add.l	er0,er2              ; er2 = PCOEF + n*20   (DSP poke dest)
-	mov.l	#0xff9130,er0        ; CURCOEF base
-	add.l	er0,er1              ; er1 = CURCOEF + n*20 (RAM shadow stash dest, for ZE5)
-	mov.b	#0x14,r3l            ; len = 20
+	extu.l	er0
+	shll.l	#2,er0               ; n*4
+	mov.l	#0xff91dc,er1        ; BANDST
+	add.l	er0,er1              ; er1 = BANDST + n*4   (dest, 4 bytes)
 	mov.l	#0xff81cc,er5        ; hex data (after band digit)
-	jmp	@.frame:24
+	mov.b	#4,r3h               ; 4 bytes to decode
+.pb_byte:
+	sub.b	r2l,r2l
+	mov.b	#2,r4l               ; 2 nibbles / byte
+.pb_nib:
+	mov.b	@er5,r0l
+	add.b	#0xd0,r0l
+	cmp.b	#0x0a,r0l
+	bcs	.pb_nd
+	add.b	#0xf9,r0l
+.pb_nd:
+	and.b	#0x0f,r0l
+	shll.b	#2,r2l
+	shll.b	#2,r2l
+	or.b	r0l,r2l
+	inc.l	#1,er5
+	dec.b	r4l
+	bne	.pb_nib
+	mov.b	r2l,@er1             ; store the decoded byte into BANDST[n]
+	inc.l	#1,er1
+	dec.b	r3h
+	bne	.pb_byte
+	# design band n via the mailbox (reads BANDST[n], writes 0x1183EF00..)
+	mov.b	@0xff81cb:32,r0l     ; band 0..2
+	add.b	#0xd0,r0l
+	jsr	@_peq_sendband:24
+	jmp	@.ack:24
 .pbbad:
 	jmp	@.ack:24
-# ======== ZE5: set EQ MODE byte (DUAL image) ========
-# ZE5<m>;  m = 0 disabled(bypass) / 1 graphic / 2 parametric.  -> poke MODE @0x1183E700, 1 byte.
+# ======== ZE0: set EQ MODE byte (DUAL image) ========
+# ZE0<m>;  m = 0 disabled(bypass) / 1 graphic / 2 parametric.  -> poke MODE @0x1183E700, 1 byte.
 .pmode:
 	mov.b	@0xff81cb:32,r0l     ; mode digit
 	add.b	#0xd0,r0l            ; '0'.. -> 0..
@@ -384,136 +426,85 @@
 	bsr	.setmode:16          ; poke DSP MODE + update MODESHDW
 .pmbad:
 	jmp	@.ack:24
-# ======== ZE5: SAVE live parametric coeffs -> parametric FRAM[slot] (requires MODE==parametric) ========
-# Mirrors ZE2 but for CURCOEF (3 bands x 20 B = 60 B) and the parametric FRAM region @0x5C40.
-# Reject/invalid paths use short forward Bcc -> local jmp trampolines (.ack/.savefail are far back).
+# ======== ZE5: SAVE live parametric params -> FRAM[slot] (requires MODE==parametric) ========
+# Writes BANDST (12 B) -> the SHARED 'Q' store @0x5F02+slot*12 (same slots the panel SAV uses).
+# _peq_framinit stamps the 'Q' magic + seeds unsaved slots, so a CAT save never leaves the store
+# unstamped (which would make the next on-radio open re-seed and wipe it).
 .psave:
-	mov.b	@0xff9126:32,r0l     ; MODESHDW -- ZE5 saves parametric coeffs, only valid in param mode
+	mov.b	@0xff9126:32,r0l     ; MODESHDW -- ZE5 saves parametric params, only valid in param mode
 	cmp.b	#2,r0l
 	bne	.psnm                ; MODE != 2 -> reject with "?;"
-	bsr	.pseed:16            ; initialise parametric FRAM slots on first use (identity-filled)
+	jsr	@_peq_framinit:24    ; ensure 'Q' magic + seed (peq_ui.s)
 	mov.b	@0xff81cb:32,r0l     ; slot digit
 	add.b	#0xd0,r0l            ; '0'.. -> 0..
 	cmp.b	#0x0a,r0l
 	bcc	.psbad               ; invalid slot -> ack only, no write
-	extu.w	r0
+	mov.b	#12,r1l
+	mulxu.b	r1l,r0               ; r0 = slot*12 (slot 0..9 -> 0..108)
 	sub.l	er1,er1
 	mov.w	r0,r1
-	shll.w	#2,r1
-	shll.w	#2,r1
-	shll.w	#2,r1                ; slot*64
-	add.w	#0x5c40,r1           ; FRAM addr = 0x5C40 + slot*64
-	mov.w	#60,r2               ; 60 bytes used
-	mov.l	#0xff9130,er3        ; src = CURCOEF
-	jsr	@0x387c:24           ; writeN CURCOEF -> FRAM[slot]
+	add.w	#0x5f02,r1           ; FRAM addr = 0x5F02 + slot*12
+	mov.w	#12,r2
+	mov.l	#0xff91dc,er3        ; src = BANDST
+	jsr	@0x387c:24           ; writeN BANDST -> FRAM[slot]
 	jmp	@.ack:24
 .psnm:
 	jmp	@.savefail:24
 .psbad:
 	jmp	@.ack:24
-# ======== ZE6: RECALL parametric FRAM[slot] -> live coeffs (+DSP) ========
-# Mirrors ZE3 but for CURCOEF (60 B) and PCOEF; auto-engages parametric mode first.
+# ======== ZE6: RECALL parametric FRAM[slot] -> live params (+DSP) ========
+# readN FRAM[slot] -> BANDST, then _peq_sendall designs all 3 bands; auto-engages parametric mode.
 .precall:
 	mov.b	#2,r1l               ; ZE6 (recall parametric) implies parametric mode
 	bsr	.setmode:16          ; poke DSP MODE=2 + MODESHDW
-	bsr	.pseed:16            ; seed parametric FRAM on first use
+	jsr	@_peq_framinit:24    ; ensure 'Q' magic + seed (peq_ui.s)
 	mov.b	@0xff81cb:32,r0l     ; slot digit
 	add.b	#0xd0,r0l
 	cmp.b	#0x0a,r0l
 	bcc	.prbad               ; invalid slot -> ack only, no change
-	extu.w	r0
+	mov.b	#12,r1l
+	mulxu.b	r1l,r0               ; r0 = slot*12
 	sub.l	er1,er1
 	mov.w	r0,r1
-	shll.w	#2,r1
-	shll.w	#2,r1
-	shll.w	#2,r1                ; slot*64
-	add.w	#0x5c40,r1
-	mov.w	#60,r2
-	mov.l	#0xff9130,er3        ; dest = CURCOEF
-	jsr	@0x379c:24           ; readN FRAM[slot] -> CURCOEF
-	# relay CURCOEF (60 binary bytes) to PCOEF (same framing as ZE4, straight binary)
-	mov.l	#0x1183e640,er2      ; PCOEF
-	mov.b	#60,r3l
-	mov.l	#0xff9130,er5        ; source = CURCOEF bytes (binary)
-	bsr	.relaybin:16
+	add.w	#0x5f02,r1           ; FRAM addr = 0x5F02 + slot*12
+	mov.w	#12,r2
+	mov.l	#0xff91dc,er3        ; dest = BANDST
+	jsr	@0x379c:24           ; readN FRAM[slot] -> BANDST
+	mov.b	@0xff81cb:32,r0l     ; slot digit -> CURMEM (panel 'MEM n' indicator)
+	add.b	#0xd0,r0l
+	mov.b	r0l,@0xff91d9:32     ; CURMEM = slot
+	jsr	@_peq_sendall:24     ; design all 3 bands via the mailbox
+	bset	#1,@0xff2030:32      ; request panel refresh (repaints the overlay if it is up)
 	jmp	@.ack:24
 .prbad:
 	jmp	@.ack:24
-# ---- relay r3l binary bytes from er5 to DSP addr er2 : [FF][05][er2 LE][r3l][bytes]. r3l<=0xff ----
-.relaybin:
-	bsr	.sendhdr:16          ; consumes er2; r3l preserved
-	mov.b	r3l,r3h              ; r3h = byte count
-.rbl:
-	mov.b	r3h,r3h
-	beq	.rbdone
-	mov.b	@er5,r0l
-	bsr	.send:16
-	inc.l	#1,er5
-	dec.b	r3h
-	bra	.rbl
-.rbdone:
-	rts
-# ---- seed parametric FRAM store on first use (magic @0x5C00 == 'P'); empty slots = identity ----
-# Calls FRAM readN/writeN (clobber er0-er3, preserve er4-er6); uses r4l as slot counter.
-.pseed:
-	sub.l	er1,er1
-	mov.w	#0x5c00,r1
-	mov.w	#1,r2
-	mov.l	#0xff9120,er3        ; MAGBUF (reused)
-	jsr	@0x379c:24           ; readN 1 magic byte
-	mov.b	@0xff9120:32,r0l
-	cmp.b	#0x50,r0l            ; 'P' ?
-	bne	.pdoseed
-	rts                          ; already seeded
-.pdoseed:
-	mov.l	#0xff9170,er6        ; PSCRATCH
-	bsr	.bldident:16         ; PSCRATCH = 3x identity coeff block
-	sub.b	r4l,r4l              ; slot i = 0 (er4 preserved across FRAM write; .bldident already ran)
-.pslp:
-	mov.b	r4l,r0l
+# ======== ZE7: RAW-coeff live poke (experimental / DSP validation) ========
+# ZE7<n><40hex>;  n=0..2; 40 hex = 20 B {b0,b1,b2,a1,a2} f32 LE -> PCOEF @0x1183E640 + n*20.
+# Write-only (no preset shadow): lets host tools push arbitrary (even unstable) coeffs to exercise
+# the in-kernel stability guard.  Reuses the .frame hex-relay with no CURGAINS stash (er1=0).
+.praw:
+	mov.b	@0xff81cb:32,r0l     ; band digit (right after '7')
+	add.b	#0xd0,r0l            ; '0'.. -> 0..
+	cmp.b	#0x03,r0l            ; band 0..2 valid
+	bcc	.prawbad             ; >=3 -> ack only, no write (no mode change)
+	mov.b	r0l,r4l              ; stash n (r4l preserved across .setmode)
+	mov.b	#2,r1l               ; ZE7 (raw parametric coeffs) implies parametric mode
+	bsr	.setmode:16          ; poke DSP MODE=2 + MODESHDW
+	mov.b	r4l,r0l              ; restore n
 	extu.w	r0
-	sub.l	er1,er1
-	mov.w	r0,r1
-	shll.w	#2,r1
-	shll.w	#2,r1
-	shll.w	#2,r1                ; i*64
-	add.w	#0x5c40,r1           ; FRAM addr = 0x5C40 + i*64
-	mov.w	#60,r2
-	mov.l	#0xff9170,er3        ; PSCRATCH (identity)
-	jsr	@0x387c:24           ; writeN
-	inc.b	r4l
-	cmp.b	#0x0a,r4l
-	bne	.pslp
-	# stamp the magic byte LAST (so a half-done seed is retried next time)
-	mov.b	#0x50,r0l
-	mov.b	r0l,@0xff9120:32     ; MAGBUF = 'P'
-	sub.l	er1,er1
-	mov.w	#0x5c00,r1
-	mov.w	#1,r2
-	mov.l	#0xff9120,er3
-	jsr	@0x387c:24           ; writeN magic
-	rts
-# ---- build a 60-byte identity coeff block (3x {b0=1.0f, b1=b2=na1=na2=0} float32 LE) at er6 ----
-# er6 = buffer base (preserved).  Clobbers er5, r0, r4l.  1.0f LE = bytes 00 00 80 3F.
-.bldident:
-	mov.l	er6,er5
-	mov.b	#60,r4l
-.bi0:
-	mov.b	#0,@er5
-	inc.l	#1,er5
-	dec.b	r4l
-	bne	.bi0
-	mov.l	er6,er5              ; back to base; write b0=1.0f at band offsets 0, 20, 40
-	mov.b	#3,r4l
-.bi1:
-	adds	#2,er5               ; -> band base + 2
-	mov.b	#0x80,@er5
-	adds	#1,er5               ; -> band base + 3
-	mov.b	#0x3f,@er5
-	add.l	#17,er5              ; +3 -> next band base (+20)
-	dec.b	r4l
-	bne	.bi1
-	rts
+	extu.l	er0                  ; er0 = n
+	mov.l	er0,er2
+	shll.l	#2,er2               ; 4n
+	add.l	er0,er2              ; 5n
+	shll.l	#2,er2               ; er2 = 20n
+	mov.l	#0x1183e640,er0      ; PCOEF base
+	add.l	er0,er2              ; er2 = PCOEF + n*20   (DSP poke dest)
+	sub.l	er1,er1              ; er1 = 0 -> no CURGAINS stash on the .frame path
+	mov.b	#0x14,r3l            ; len = 20
+	mov.l	#0xff81cc,er5        ; hex data (after band digit)
+	jmp	@.frame:24
+.prawbad:
+	jmp	@.ack:24
 # ======== ZED: DUMP (peek) DSP L2 memory -> CAT reply ========
 # ZED<8hex addr><2hex len>;  -> read `len` bytes (1..24) at the L2-clamped addr via the DSP
 # peek transport ([FF][04][addr LE][len]), capture the DSP reply through CAVE A (the DSP-RX-ISR

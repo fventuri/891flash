@@ -1,7 +1,7 @@
 {
   "name": "FT-891 Band Up/Down (one-press [BAND]/[FAST]+[BAND])",
-  "version": "2.0",
-  "note": "Tap [BAND] to step up, hold [FAST] and tap [BAND] to step down, or hold [BAND] alone for stock MODE SELECT. FAST alone still toggles fast-step. Both directions use the stock TX/hardware-ready gate. v2.0 reworks this as a HANDLER for the shared keyhook-chain patch (instead of owning the 0xCE82 process_keys detour itself), so it can be flashed alongside other key-using mods such as the RX equalizer: it registers its routine in the chain's slot 0 and no longer touches 0xCE82. REQUIRES ft891_keyhook_chain. Source: patch-src/bandupdown/band_updown.s. The v1.1 standalone behaviour (HW-confirmed 2026-12-14) is unchanged; only the hook plumbing moved.",
+  "version": "3.0",
+  "note": "Tap [BAND] to step the band up, hold [FAST] and tap [BAND] to step down; [FAST] alone still toggles fast-step. v3.0 is the 'silent-band' rewrite: it suppresses the stock key the ENTIRE time [BAND]/[FAST] is held and decides the action on RELEASE. This makes holding [BAND] completely silent (the stock hold-[BAND]-for-MODE-SELECT detour is fully suppressed; a lone [BAND] press-and-release steps up) and gives a wide, forgiving window for chord gestures other mods use (e.g. the EQ's [BAND]+[A/B] / [BAND]+[V/M] quick-recall): if any soft key is co-held, no band step is taken. Registered in keyhook-chain slot 0; the code cave is at 0x2F380. REQUIRES ft891_keyhook_chain. Source: patch-src/bandupdown/silent_band.s. Supersedes v2.0 (same tap/step behaviour; the hold window and chord-coexistence are new).",
   "requires": [
     "keyhook-chain"
   ],
@@ -10,66 +10,61 @@
       "base_name": "AH065_M_V0110.bin",
       "base_size": 393216,
       "base_sha256": "ce63d753f453a4de60cde100afaa1da607779b22af7dbd037187277e506272a3",
-      "result_sha256": "ccdaba02250569916c4cc0199ada5b29f160d58f62e3553b066c932a521b33a9",
+      "result_sha256": "262843fe7e34bc80af64b6f7437544ea991714592ab0325a5d04bfdc0aa678e6",
       "regions": [
         {
-          "offset": "0x2f480",
+          "offset": "0x2f380",
           "hex": "6a2800",
           "expect": "ffffff"
         },
         {
-          "offset": "0x2f484",
-          "hex": "2411e8187a0300",
-          "expect": "ffffffffffffff"
+          "offset": "0x2f384",
+          "hex": "24116a2900",
+          "expect": "ffffffffff"
         },
         {
-          "offset": "0x2f48c",
-          "hex": "8f026839a9025870007ea90046566b2200",
+          "offset": "0x2f38a",
+          "hex": "8f0318bb7338470e7348470270290c8aea0647027039730947127338460e7339460a73294704fb024002fb017319471e7348461a6a2a00",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f3c2",
+          "hex": "8f02734a470a18aa6aaa00",
+          "expect": "ffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f3ce",
+          "hex": "8f02400673294602fb037338460673484602722972097338470470094002723972197348470270196aa900",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f3fa",
+          "hex": "8f03ab01470aab02471cab03472e40305e02eeb4462a6a3800",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f414",
+          "hex": "20167220f8015e00ab9a401a5e02eeb446146a3800",
+          "expect": "ffffffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f42a",
+          "hex": "20167020f8015e00ab9a40045e0070046a2800",
+          "expect": "ffffffffffffffffffffffffffffffffffffff"
+        },
+        {
+          "offset": "0x2f43e",
+          "hex": "241173384606734846025470f8016aa800",
           "expect": "ffffffffffffffffffffffffffffffffff"
         },
         {
-          "offset": "0x2f49e",
-          "hex": "2408a20047467922010b46366a2a00",
-          "expect": "ffffffffffffffffffffffffffffff"
-        },
-        {
-          "offset": "0x2f4ae",
-          "hex": "240b472e6a2a00",
-          "expect": "ffffffffffffff"
-        },
-        {
-          "offset": "0x2f4b6",
-          "hex": "200f730a4624a8184704732a471c6a3800",
-          "expect": "ffffffffffffffffffffffffffffffffff"
-        },
-        {
-          "offset": "0x2f4c8",
-          "hex": "200f7000a81847285e02eeb4460a6a3800",
-          "expect": "ffffffffffffffffffffffffffffffffff"
-        },
-        {
-          "offset": "0x2f4da",
-          "hex": "2016722040486a2800",
-          "expect": "ffffffffffffffffff"
-        },
-        {
-          "offset": "0x2f4e4",
-          "hex": "8f0246145470734847f2f9017348471273384702f90268b9f8016aa800",
-          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-        },
-        {
-          "offset": "0x2f502",
-          "hex": "8f065470fa0068baa90146d25e00700440cc733846e468b85e02eeb446c06a3800",
-          "expect": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-        },
-        {
-          "offset": "0x2f524",
-          "hex": "20167020f8015e00ab9a40b0",
-          "expect": "ffffffffffffffffffffffff"
+          "offset": "0x2f450",
+          "hex": "8f065470",
+          "expect": "ffffffff"
         },
         {
           "offset": "0x2f7f0",
-          "hex": "0002f480",
+          "hex": "0002f380",
           "expect": "ffffffff"
         }
       ]

@@ -8,8 +8,8 @@ begins at **0xCE82** with `jsr @0xD014` (debounce) immediately followed by
 Only one patch can own that single detour, so two key-using patches (for example
 [`bandupdown`](../bandupdown/) and the on-radio EQ panel in [`eq`](../eq/)) would
 otherwise collide. This patch resolves that: it installs a tiny **chain head** that
-owns 0xCE82 and lets up to two cooperating patches each run their own key logic on
-every scan.
+owns 0xCE82 and lets up to **three** cooperating patches each run their own key logic
+on every scan.
 
 ## How it works
 
@@ -17,11 +17,12 @@ every scan.
 
 1. replays `jsr 0xD014; jsr 0xD0BC` **once** (so the key state is scanned exactly
    as stock does);
-2. pre-clears two suppress flags, `SUP_BU` (0xFF8F06) and `SUP_EQ` (0xFF8F07), to 0;
-3. reads a 2-slot pointer table at **0x2F7F0** (slot 0) / **0x2F7F4** (slot 1). Each
-   slot holds the 32-bit address of a registered handler, or `0xFFFFFFFF` (erased)
-   if unused. For each non-empty slot it `jsr`s the handler;
-4. after both handlers have run, if **either** flag is non-zero it returns up one
+2. pre-clears three suppress flags, `SUP_PEQ` (0xFF8F05), `SUP_BU` (0xFF8F06) and
+   `SUP_EQ` (0xFF8F07), to 0;
+3. reads a 3-slot pointer table at **0x2F7F0** (slot 0) / **0x2F7F4** (slot 1) /
+   **0x2F7F8** (slot 2). Each slot holds the 32-bit address of a registered handler,
+   or `0xFFFFFFFF` (erased) if unused. For each non-empty slot it `jsr`s the handler;
+4. after the handlers have run, if **any** flag is non-zero it returns up one
    level (stock key processing is skipped for this scan); otherwise it falls through
    to `jmp @0xCE8A` and stock processing continues.
 
@@ -29,22 +30,22 @@ every scan.
 
 A handler is a plain subroutine ending in `rts`. It must **not** replay
 `0xD014`/`0xD0BC` (the head already did). To make stock skip this scan it sets its
-own flag byte to 1 (slot 0 → `SUP_BU`, slot 1 → `SUP_EQ`); to let stock run it
+own flag byte to 1 (slot 0 → `SUP_BU`, slot 1 → `SUP_EQ`, slot 2 → `SUP_PEQ`); to let stock run it
 leaves the flag at 0 (the head pre-cleared it). A feature patch "registers" by
 writing its handler address into its table slot as an in-place edit; the head patch
-leaves both slots erased, so **with no handler registered it is a transparent
+leaves all slots erased, so **with no handler registered it is a transparent
 passthrough** and the radio behaves exactly like stock.
 
 This keeps OR semantics ("suppress stock if either handler wants to") and guarantees
-both handlers observe every key scan.
+every registered handler observes every key scan.
 
 ## Resources
 
 | What | Where |
 | --- | --- |
-| chain head | 0x2F760 (84 B) |
-| handler table | 0x2F7F0 (slot 0), 0x2F7F4 (slot 1) |
-| suppress flags | RAM 0xFF8F06 (`SUP_BU`), 0xFF8F07 (`SUP_EQ`) |
+| chain head | 0x2F760 (118 B) |
+| handler table | 0x2F7F0 (slot 0), 0x2F7F4 (slot 1), 0x2F7F8 (slot 2) |
+| suppress flags | RAM 0xFF8F05 (`SUP_PEQ`), 0xFF8F06 (`SUP_BU`), 0xFF8F07 (`SUP_EQ`) |
 | hook | 0xCE82 `jsr 0xD014` → `jmp 0x2F760` (0xCE86 left dead) |
 
 ## Verify

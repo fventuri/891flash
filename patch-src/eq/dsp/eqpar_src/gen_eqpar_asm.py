@@ -63,10 +63,12 @@ ACC_MARGIN = int(os.environ.get("EQPAR_ACC_MARGIN", "0"))  # +cycles on each cha
 # click) instead of permanent silence, and CANNOT persist.  Cheap (~3 words/reg) and bit-exact for
 # finite state (the scrub is a no-op on normal values, so flat/golden are unchanged).  EXPMASK reg (A9)
 # holds 0x7F800000, loaded once at kernel entry; A3 is scratch.
-SCRUB = os.environ.get("EQPAR_SCRUB", "1") == "1"   # block-entry self-heal: DEFAULT-ON = the SAFE baseline
-#   (Option A).  Zeros any inf/nan state reg at band entry -> self-healing, NEVER permanent silence (HW: live
-#   0/40).  Proven image AH065_V0205_eqdual_scrub.dat cksum 0x00ba06e3.  Residual: brief tick during the rare
-#   input-triggered runaway.  This is the recommended ship-now build until the per-sample CLAMP relocation.
+SCRUB = os.environ.get("EQPAR_SCRUB", "0") == "1"   # LEGACY block-entry inf/nan self-heal. DEFAULT-OFF as of
+#   2026-12-23: now DEAD CODE given EQPAR_COEF_GUARD. The runaway (the only inf/nan source) is prevented at
+#   the source by the guard; torn O(1) b-coeffs can't overflow to inf; state is zero-initialized -> nothing
+#   produces inf/nan anymore. HW-proven: guard-only (scrub OFF + clamp OFF) = 0/90 sustained runaways. Kept
+#   as an optional belt-and-suspenders knob only; not built into the ship image. (Old proven scrub image was
+#   AH065_V0205_eqdual_scrub.dat 0x00ba06e3.)  EXPMASK reg (A9)=0x7F800000 loaded at entry; A3 scratch.
 EXPMASK_REG = "A9"          # holds 0x7F800000 across all bands (untouched by the per-sample body)
 
 # --- PER-SAMPLE RUNAWAY CLAMP (2026-12-20 the real cure) --------------------------------------
@@ -105,6 +107,36 @@ CLAMP_STRIDE = int(os.environ.get("EQPAR_CLAMP_STRIDE", "4"))
 # A sustained instability then degrades the band to clean unity passthrough (temporary loss of its notch)
 # rather than a zero-gate sawtooth or a railed buzz.  Default ON for the per-sample (Option B) build.
 CLAMP_PASSTHRU = os.environ.get("EQPAR_CLAMP_PASSTHRU", "1") == "1"
+
+# --- PER-SAMPLE DEBUG CAPTURE (2026-12-23 diagnostic build; see PARAMETRIC_EQ_STABILITY.md 7) ---
+# Instruments BAND 0 only.  Each sample, after y is final, store {y, na1*y1, na2*y2} (the whole
+# feedback path) to a capture buffer in free L2 (0x1183FE60.., ZED-readable, above the vars record).
+# A FREEZE latch holds the FIRST block whose |y| crosses 2^DBG_EXP (the runaway onset) so it can be
+# ZED-dumped after the fact.  Offline (analyze_capture.py) recomputes na1*y[i-1], na2*y[i-2] from the
+# logged y[] and compares to the logged HW products -> the first mismatch is where HW arithmetic
+# deviates from na*y, and y there is the amplitude threshold.  Default OFF -> production is untouched
+# and stays bit-exact to golden (verify_eqpar.py still passes with EQPAR_DEBUG=1, all bands real).
+# Capture stores never alter a filter register (own buffer, own regs B7/A2/A3) -> no math change.
+# --- COEFFICIENT-UPDATE TORN-WRITE GUARD (2026-12-23 THE FIX; see PARAMETRIC_EQ_STABILITY.md 0) ----
+# HW-proven root cause of the MODE=2 runaway: a band's 5 coeffs land in live COEF memory non-atomically
+# (the in-DSP mailbox designer for a knob/ZE4 edit, or a raw ZE7 poke) while the DSP reloads them EVERY
+# block, so a block boundary can read a torn set
+# {na1_new, na2_old}.  When na2_old ~ 0 (from a flat/identity prior) and na1 > 1 (every peaking cut),
+# that transient is a first-order section with pole na1 > 1 -> geometric divergence for that block.
+# GUARD: each block, per band, after loading {b0,b1,b2,na1,na2}, test the denominator z^2 - na1 z - na2
+# for stability (Jury):  |na2| < 1  AND  |na1| < 1 - na2 .  If it FAILS (a torn/unstable set), zero na1
+# and na2 for THIS block -> FIR -> unconditionally stable; the next block reads the fully-landed set.
+# Bit-exact to golden whenever coeffs are valid (guard passes -> na1,na2 unchanged), so verify_eqpar
+# still passes; robust to ANY writer; costs ~1 inaudible block during a coefficient change.  Default ON.
+COEF_GUARD = os.environ.get("EQPAR_COEF_GUARD", "1") == "1"
+
+DEBUG   = os.environ.get("EQPAR_DEBUG") == "1"
+DBG_EXP = int(os.environ.get("EQPAR_DBG_EXP", "23"))      # freeze when band0 |y| >= 2^DBG_EXP (~8.4e6)
+DBG_LIMVAL = ((DBG_EXP - 1 + 127) & 0xFF) << 23           # exponent-field of 2^(DBG_EXP-1), for CMPGTU
+CAP_FROZEN = 0x1183FE60     # 1 word: 0=still capturing, 1=frozen (buffer holds the onset block)
+CAP_BLKCTR = 0x1183FE64     # 1 word: band-0 invocation counter (liveness / block id)
+CAP_DATA   = 0x1183FE68     # 32 * {y, na1*y1, na2*y2} f32 = 384 B -> ends 0x1183FFE8 (< 0x11840000)
+DBG_THRREG = "A8"           # holds DBG_LIMVAL across bands (CLAMP is off in a debug build, so A8 free)
 
 # Rotating register banks for the x/y history -- 3 slots each, indexed by sample number mod 3.
 # This REPLACES the 4 per-sample state-shift MVs (x2=x1,x1=x,y2=y1,y1=y) with implicit rotation:
@@ -156,6 +188,24 @@ def band_body(b):
                   f"\tCMPEQ\t.L1\tA1, {EXPMASK_REG}, A1",     # A1 = (exp all ones -> inf/nan)
                   f"\t[A1]\tMVK\t.S1\t0, {r}"]                # zero r iff it was inf/nan
         L.append("\tNOP\t1")                                 # let the last scrub settle before sample 0
+    if COEF_GUARD:
+        # torn-coefficient guard: stable iff |na2|<1 AND |na1| < 1-na2 ; else zero na1,na2 (FIR) this block.
+        # consts: A1=0x3F800000 (=1.0 float, also the bit-threshold for |x|<1); A2=0x7FFFFFFF (abs mask);
+        # A3=0x80000000 (sign bit).  Scratch A0/A5/A7/A8 are free here (set as pointers only AFTER this).
+        L += ["\tMVKL\t.S1\t0x3F800000, A1", "\tMVKH\t.S1\t0x3F800000, A1",
+              "\tMVKL\t.S1\t0x7FFFFFFF, A2", "\tMVKH\t.S1\t0x7FFFFFFF, A2",
+              "\tMVKL\t.S1\t0x00000000, A3", "\tMVKH\t.S1\t0x80000000, A3",
+              "\tXOR\t.L1\tA20, A3, A5",                       # A5 = -na2 (flip sign bit)
+              "\tADDSP\t.L1\tA1, A5, A5",                      # A5 = 1.0 + (-na2) = 1 - na2 = lim  (+4)
+              "\tAND\t.L1\tA19, A2, A7",                       # A7 = |na1| bits
+              "\tAND\t.L1\tA20, A2, A3",                       # A3 = |na2| bits (reuse A3; NOT A8 which is DBG_THRREG)
+              "\tNOP\t3",                                      # lim (A5) settles (ADDSP 4-cyc)
+              "\tCMPGTU\t.L1\tA1, A3, A0",                     # A0 = (|na2| < 1.0)
+              "\tCMPGTU\t.L1\tA5, A7, A1",                     # A1 = (|na1| < lim)
+              "\tAND\t.L1\tA0, A1, A0",                        # A0 = stable (both hold)
+              "\t[!A0]\tMVK\t.S1\t0, A19",                     # torn/unstable -> na1 = 0
+              "\t[!A0]\tMVK\t.S1\t0, A20",                     #               -> na2 = 0 (FIR, stable)
+              "\tNOP\t1"]                                      # let na1/na2 settle before sample 0
     # working pointers (post-increment from here)
     if int_in:            # in = buf (A4), out = sig (B5)
         L += ["\tMV\t.L1\tA4, A5", "\tMV\t.L1X\tB5, A7"]
@@ -165,6 +215,19 @@ def band_body(b):
         L += ["\tMV\t.L1X\tB5, A5", "\tMV\t.L1X\tB5, A7"]
     nin  = (STRIDE_INT if int_in  else STRIDE_FLT) // 4       # LDW post-increment, words
     nout = (STRIDE_INT if int_out else STRIDE_FLT) // 4       # STW post-increment, words
+
+    if DEBUG and b == 0:
+        # capture init: blkctr++ (liveness) ; A2 = (not frozen = capture enabled) ; B7 = capture ptr ;
+        # A3 = per-block trigger accumulator (OR of |y|>=2^DBG_EXP).  A8=threshold, A9=exp mask (set @entry).
+        L += [f"\tMVKL\t.S1\t{CAP_BLKCTR:#010x}, A3", f"\tMVKH\t.S1\t{CAP_BLKCTR:#010x}, A3",
+              "\tLDW\t.D1T1\t*A3, A1", "\tNOP\t4",
+              "\tADD\t.L1\t1, A1, A1",
+              "\tSTW\t.D1T1\tA1, *A3",
+              f"\tMVKL\t.S1\t{CAP_FROZEN:#010x}, A3", f"\tMVKH\t.S1\t{CAP_FROZEN:#010x}, A3",
+              "\tLDW\t.D1T1\t*A3, A1", "\tNOP\t4",
+              "\tCMPEQ\t.L1\t0, A1, A2",                                   # A2 = capture-enabled (FROZEN==0)
+              f"\tMVKL\t.S2\t{CAP_DATA:#010x}, B7", f"\tMVKH\t.S2\t{CAP_DATA:#010x}, B7",
+              "\tMVK\t.S1\t0, A3"]                                         # A3 = trigger accumulator
 
     for i in range(NS):
         cx, x1, x2 = XR[i % 3], XR[(i-1) % 3], XR[(i-2) % 3]
@@ -220,10 +283,27 @@ def band_body(b):
         # --- explicit Y-state shift (fixed regs): y2 <- old y1 ; y1 <- y[i].  Two 1-cycle MVs; the first
         #     reads Y1R BEFORE the second overwrites it.  YNEW is already landed (consumed by the output
         #     above).  Next sample's feedback reads these settled regs -> no cross-sample ADDSP race. ---
+        if DEBUG and b == 0:
+            # v3 capture: log {y, na1-register (A19), na2-register (A20)} -- the actual coefficient
+            # register contents at the feedback multiply.  If A20==0 the fault is the na2 LOAD/register;
+            # if A20==memory-na2 but na2*y2 was 0 the fault is the MPYSP.  (y2 was proven correct in v2.)
+            L += [f"\t[A2]\tSTW\t.D2T1\t{YNEW}, *B7++[1]",       # y[i]
+                  "\t[A2]\tSTW\t.D2T1\tA19, *B7++[1]",           # na1 coefficient register (expect mem na1)
+                  "\t[A2]\tSTW\t.D2T1\tA20, *B7++[1]",           # na2 coefficient register (expect mem na2)
+                  f"\tAND\t.L1\t{YNEW}, {EXPMASK_REG}, A1",      # A1 = exp field of y
+                  f"\tCMPGTU\t.L1\tA1, {DBG_THRREG}, A1",        # A1 = (|y| >= 2^DBG_EXP)
+                  "\tOR\t.L1\tA3, A1, A3"]                       # accumulate trigger
         L += [f"\tMV\t.S1\t{Y1R}, {Y2R}",
               f"\tMV\t.S1\t{YNEW}, {Y1R}"]
         if FB_MARGIN and i != NS - 1:        # settle Y1R/Y2R before next sample's P2/P3 feedback reads
             L.append(f"\tNOP\t{FB_MARGIN}")   # (not after sample 31 -- state is stored next, no read)
+    if DEBUG and b == 0:
+        # freeze the capture buffer on the FIRST block that triggered (A3 != 0); idempotent if already
+        # frozen (buffer was preserved because A2 gated the stores off).  Latches the runaway onset.
+        L += ["\tCMPEQ\t.L1\t0, A3, A1",                                  # A1 = no-trigger-this-block
+              f"\tMVKL\t.S1\t{CAP_FROZEN:#010x}, A3", f"\tMVKH\t.S1\t{CAP_FROZEN:#010x}, A3",
+              "\t[!A1]\tMVK\t.S1\t1, A0",
+              "\t[!A1]\tSTW\t.D1T1\tA0, *A3"]
     # store state back: x1=x[31]=XR[31%3], x2=x[30]=XR[30%3]; y1=y[31]=Y1R, y2=y[30]=Y2R (after sample-31 MVs)
     for i, r in enumerate((XR[31 % 3], XR[30 % 3], Y1R, Y2R)):  # x1,x2,y1,y2
         L.append(f"\tSTW\t.D1T1\t{r}, *+A6({(s4+i)*4})")
@@ -269,10 +349,12 @@ def asm():
     else:                        real = set(range(NB))
     L = ["\t.global\teqpar", "\t.sect\t\".text\"", "eqpar:",
          f"\tMVKL\t.S2\t{SIG_ADDR:#010x}, B5", f"\tMVKH\t.S2\t{SIG_ADDR:#010x}, B5", "\tNOP\t1"]
-    if SCRUB or CLAMP:                          # EXPMASK = 0x7F800000 (held in A9 across all bands)
+    if SCRUB or CLAMP or DEBUG:                 # EXPMASK = 0x7F800000 (held in A9 across all bands)
         L += [f"\tMVKL\t.S1\t0x7F800000, {EXPMASK_REG}", f"\tMVKH\t.S1\t0x7F800000, {EXPMASK_REG}", "\tNOP\t1"]
     if CLAMP:                                   # CLAMP_LIMBITS held in A8 = exponent-field threshold for 2^CLAMP_EXP
         L += [f"\tMVKL\t.S1\t{CLAMP_LIMVAL:#010x}, {CLAMP_LIMBITS}", f"\tMVKH\t.S1\t{CLAMP_LIMVAL:#010x}, {CLAMP_LIMBITS}", "\tNOP\t1"]
+    if DEBUG and not CLAMP:                     # DBG threshold held in A8 (exponent-field of 2^(DBG_EXP-1))
+        L += [f"\tMVKL\t.S1\t{DBG_LIMVAL:#010x}, {DBG_THRREG}", f"\tMVKH\t.S1\t{DBG_LIMVAL:#010x}, {DBG_THRREG}", "\tNOP\t1"]
     if real != set(range(NB)):
         L.insert(1, "; *** DIAGNOSTIC build: real biquad bands = %s (others passthrough) ***" % sorted(real))
     for b in range(NB):

@@ -21,7 +21,7 @@
 	;;   FRAM: magic 'E'(0x45) @0x5700; slot s (0..9) = 16 gain bytes @0x5702+s*16.
 	;;   init-if-needed helper @0x3005e (idempotent); readN @0x379c / writeN @0x387c
 	;;   (r1=FRAM addr, r2=count, er3=buf). Save = writeN(CURGAINS 0xFF9100). Recall =
-	;;   readN->CURGAINS, push 16 to DSP GAINI8 (0x30008/0x3003a), re-arm fader pickup.
+	;;   readN->CURGAINS, push 16 to DSP GAINI8 (_eqpoke_hdr/_eqpoke_byte), re-arm fader pickup.
 	;;   UX: [A]->subMode=1 (SAV), [B]->subMode=2 (RCL); MULTI rotate picks slot; MULTI
 	;;   press commits + returns to edit; [C] cancels the submode (or, in edit, exits the
 	;;   overlay). Soft keys are swallowed only while held + EQUI_ON (band-updown-proven
@@ -79,6 +79,11 @@
 	.section .text.hook,"ax"
 	.global _eq_ui_main
 _eq_ui_main:
+	mov.b	@0xff91d0:32,r0l	; PEQ_ON? (parametric overlay)
+	cmp.b	#0xa5,r0l
+	bne	.Lnotpeqi
+	jmp	@_peq_inject:24		; -> parametric frame (rejoins native send tail)
+.Lnotpeqi:
 	mov.b	@0xff9191:32,r0l	; EQUI_ON
 	cmp.b	#0x5a,r0l
 	bne	.Lnative		; overlay off -> leave native scope frame alone
@@ -162,16 +167,23 @@ _eq_ui_keys:
 	;; F bits: b1 oldFAST, b2 chord-happened-this-FAST-hold (gates lone-FAST replay),
 	;;         b3 A/B chord active, b5 V>M chord active, b6 oldAB, b7 oldVM.
 
-	;; --- FAST + A/B -> r3l=1 : toggle overlay ---
+	;; --- A/B chord (modifier-first): FAST+A/B = toggle overlay (r3l=1),
+	;;     BAND+A/B = quick-recall next preset (r3l=3). BAND = byte1 bit3. ---
 	btst	#2,r0l			; A/B button down now?
 	beq	.Lab_up
 	btst	#6,r1l			; A/B was down last pass? -> not a fresh edge
 	bne	.Lab_old
 	btst	#4,r0l			; FRESH A/B edge: is FAST already held?
-	beq	.Lab_old		;   no -> a normal A/B press; leave it to stock (swap)
-	bset	#2,r1l			;   yes -> chord
+	beq	.Lab_band		;   no FAST -> check BAND
+	bset	#2,r1l			;   FAST -> chord
 	bset	#3,r1l
 	mov.b	#1,r3l			; action = toggle overlay
+	bra	.Lab_old
+.Lab_band:
+	btst	#3,r0l			; BAND held? (BAND+A/B = quick-recall)
+	beq	.Lab_old		;   neither -> normal A/B press; leave to stock (swap)
+	bset	#3,r1l			; mark chord active so .Lfin suppresses stock A/B
+	mov.b	#3,r3l			; action = quick-recall
 .Lab_old:
 	bset	#6,r1l			; oldAB = down
 	bra	.Lab_done
@@ -179,7 +191,33 @@ _eq_ui_keys:
 	bclr	#6,r1l			; oldAB = up
 	bclr	#3,r1l			; A/B released -> end chord-suppress
 .Lab_done:
-	;; --- FAST + V>M -> r3l=3 : quick-recall (same FAST-first rule) ---
+	;; --- order-independence (Stage 3 fix): BAND pressed FRESH while [A/B] is ALREADY
+	;;     held also fires the graphic quick-recall, so the chord works in EITHER press
+	;;     order, not only [A/B]-fresh-while-BAND-held (debounce often settles the soft
+	;;     key first on a "together" press, which used to miss). Fires once per BAND hold;
+	;;     F.0 = oldBAND. Reuses the A/B-chord-active bit (F.3) so .Lfin suppresses the
+	;;     stray stock A/B action for the rest of the episode. ---
+	btst	#3,r0l			; BAND down now?
+	beq	.Lbd_up
+	btst	#0,r1l			; oldBAND? -> not a fresh BAND edge
+	bne	.Lbd_old
+	btst	#3,r1l			; A/B chord already active this episode?
+	bne	.Lbd_old
+	btst	#2,r0l			; [A/B] currently held?
+	beq	.Lbd_old
+	btst	#4,r0l			; FAST also held? -> band-DOWN chord, not a recall
+	bne	.Lbd_old
+	bset	#3,r1l			; mark chord active (suppress stock A/B in .Lfin)
+	mov.b	#3,r3l			; action = graphic quick-recall
+.Lbd_old:
+	bset	#0,r1l			; oldBAND = down
+	bra	.Lbd_done
+.Lbd_up:
+	bclr	#0,r1l			; oldBAND = up
+.Lbd_done:
+	;; --- FAST + V>M : owned by the PARAMETRIC cave (overlay toggle). We only track the
+	;;     chord bits here so the stock V>M (store-to-memory) is suppressed this episode;
+	;;     the graphic quick-recall action now lives on BAND+A/B (Stage 3, -> .LquickRcl). ---
 	btst	#0,r0l			; V>M down now?
 	beq	.Lvm_up
 	btst	#7,r1l			; V>M down last pass? -> not fresh
@@ -187,8 +225,7 @@ _eq_ui_keys:
 	btst	#4,r0l			; FRESH V>M edge: FAST already held?
 	beq	.Lvm_old		;   no -> normal V>M (store); leave to stock
 	bset	#2,r1l			;   yes -> chord
-	bset	#5,r1l
-	mov.b	#3,r3l
+	bset	#5,r1l			; (r3l left unset -> no action; chord bits suppress stock)
 .Lvm_old:
 	bset	#7,r1l			; oldVM = down
 	bra	.Lvm_done
@@ -320,12 +357,11 @@ _eq_ui_keys:
 .Lsup:
 	rts
 
-	;; --------------------------------------- FAST+V>M quick-recall dispatch
-	;; Recall the next saved preset directly (no overlay). FAST is held during the
-	;; chord, so .Lfin suppresses the stock V>M (store-to-memory) action.
+	;; --------------------------------------- BAND+A/B quick-recall dispatch (Stage 3)
+	;; Recall the next saved GRAPHIC preset directly (no overlay needed). The slot-0
+	;; _band_guard reserves the BAND hold so the stock band up/down does not also fire;
+	;; the A/B chord bit (F.3) makes .Lfin suppress the stock A/B (VFO swap) action.
 .LquickRcl:
-	mov.b	#0x10,r2l		; bandupdown PHASE = "spent FAST" (see .Ltoggle)
-	mov.b	r2l,@0xff8f02:32
 	jsr	@_eq_quickrcl:24
 	jmp	@.Lfin:24
 
@@ -375,14 +411,14 @@ _eq_ui_keys:
 	mov.w	#0x10,r2		; count = 16
 	mov.l	#0xff9100,er3		; buf = CURGAINS
 	jsr	@0x379c:24		; readN  (FRAM -> CURGAINS)
-	mov.l	#0x1183e940,er2		; GAINI8 (DSP)
+	mov.l	#0x1183e140,er2		; GAINI8 (DSP)
 	mov.b	#0x10,r3l
-	jsr	@0x30008:24		; write-cmd header
+	jsr	@_eqpoke_hdr:24		; write-cmd header
 	mov.l	#0xff9100,er5
 	mov.b	#0x10,r4l
 .LkRpush:
 	mov.b	@er5+,r0l
-	jsr	@0x3003a:24		; stream one gain byte
+	jsr	@_eqpoke_byte:24		; stream one gain byte
 	dec.b	r4l
 	bne	.LkRpush
 	jsr	@_eq_arm:24		; gains changed -> re-arm fader pickup
@@ -502,14 +538,14 @@ _eq_quickrcl:
 	bne	.Lqrcp
 	mov.b	#0x01,r1l		; force MODE = graphic (so the recalled curve is audible)
 	jsr	@_eq_setmode:24
-	mov.l	#0x1183e940,er2		; push CURGAINS -> DSP GAINI8
+	mov.l	#0x1183e140,er2		; push CURGAINS -> DSP GAINI8
 	mov.b	#0x10,r3l
-	jsr	@0x30008:24
+	jsr	@_eqpoke_hdr:24
 	mov.l	#0xff9100,er5
 	mov.b	#0x10,r4l
 .Lqrpush:
 	mov.b	@er5+,r0l
-	jsr	@0x3003a:24
+	jsr	@_eqpoke_byte:24
 	dec.b	r4l
 	bne	.Lqrpush
 	bset	#1,@0xff2030:32		; refresh bars (if overlay up)
@@ -525,6 +561,11 @@ _eq_quickrcl:
 	.global _eq_dec
 _eq_dec:
 	mov.b	r0l,@0xff2422:32	; replay displaced store
+	mov.b	@0xff91d0:32,r1l	; PEQ_ON? (parametric overlay)
+	cmp.b	#0xa5,r1l
+	bne	.Lnotpeqm
+	jmp	@_peq_mul:24		; parametric: MULTI rotate -> Q
+.Lnotpeqm:
 	mov.b	@0xff9191:32,r1l	; EQUI_ON
 	cmp.b	#0x5a,r1l
 	beq	.Lm2on			; overlay on -> band/slot select
@@ -585,6 +626,11 @@ _eq_dec:
 	;; jmp _eq_fader; the trailing 24 74 is left dead. Runs EVERY main-loop pass.
 	.global _eq_fader
 _eq_fader:
+	mov.b	@0xff91d0:32,r1l	; PEQ_ON? (parametric overlay)
+	cmp.b	#0xa5,r1l
+	bne	.Lnotpeqf
+	jmp	@_peq_fader:24		; parametric: VOLUME pot -> gain
+.Lnotpeqf:
 	mov.b	@0xff9191:32,r1l	; EQUI_ON?
 	cmp.b	#0x5a,r1l
 	beq	.Lfeq
@@ -628,14 +674,14 @@ _eq_fader:
 	mov.b	r0l,@er1		; CURGAINS[selBand] = m
 	mov.b	#0xff,r0l
 	mov.b	r0l,@0xff91b0:32	; curMem = none (live curve edited, no longer a memory)
-	mov.l	#0x1183e940,er2		; GAINI8 (DSP)
+	mov.l	#0x1183e140,er2		; GAINI8 (DSP)
 	mov.b	#0x10,r3l		; count = 16
-	jsr	@0x30008:24		; write-cmd header
+	jsr	@_eqpoke_hdr:24		; write-cmd header
 	mov.l	#0xff9100,er5		; CURGAINS
 	mov.b	#0x10,r4l
 .Lfpush:
 	mov.b	@er5+,r0l
-	jsr	@0x3003a:24		; send one byte
+	jsr	@_eqpoke_byte:24		; send one byte
 	dec.b	r4l
 	bne	.Lfpush
 	bset	#1,@0xff2030:32		; refresh bars
@@ -664,9 +710,9 @@ _eq_setmode:
 	mov.b	r1l,@0xff9126:32	; MAIN mode shadow
 	mov.l	#0x1183e700,er2
 	mov.b	#0x01,r3l		; count = 1
-	jsr	@0x30008:24		; write-cmd header (r1l preserved)
+	jsr	@_eqpoke_hdr:24		; write-cmd header (r1l preserved)
 	mov.b	r1l,r0l
-	jsr	@0x3003a:24		; send the mode byte
+	jsr	@_eqpoke_byte:24		; send the mode byte
 	rts
 
 	;; --------------------------------------- SCP display enter/leave (direct overlay entry)

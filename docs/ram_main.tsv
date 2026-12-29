@@ -1,6 +1,8 @@
 from_hex	to_hex	size_bytes	patch	notes
 0xFF8F00	0xFF8F02	2	FT-891 WAIT Defer (FC-50 scanning)	hold-off counter (0xFF8F00) and dial-counter shadow (0xFF8F01)
-0xFF8F02	0xFF8F03	1	FT-891 Band Up/Down	FAST/chord phase (0 stock, 1 FAST, 2 chord, 0x10 spent FAST)
+0xFF8F02	0xFF8F03	1	FT-891 Band Up/Down	shared spent-FAST handshake: bit4 (0x10) set by the EQ when a FAST+softkey overlay chord consumes the FAST hold, honored+cleared by bandupdown so it skips the lone-FAST toggle
+0xFF8F03	0xFF8F04	1	FT-891 Band Up/Down	BANDF: silent-band v3.0 state (b0 oldBAND, b1 oldFAST, b2 FAST-chord=band-down pending, b3 softkey-chord=no band step)
+0xFF8F05	0xFF8F06	1	FT-891 Front-Panel Key-Hook Chain	SUP_PEQ: slot-2 (eq parametric) suppress-stock flag; head pre-clears to 0, parametric handler sets 1 to skip stock key processing
 0xFF8F06	0xFF8F07	1	FT-891 Front-Panel Key-Hook Chain	SUP_BU: slot-0 (bandupdown) suppress-stock flag; head pre-clears to 0, handler sets 1 to skip stock key processing
 0xFF8F07	0xFF8F08	1	FT-891 Front-Panel Key-Hook Chain	SUP_EQ: slot-1 (eq) suppress-stock flag; head pre-clears to 0, EQ handler defaults it to 1 and clears to 0 only on its pass-through exit
 0xFF8F08	0xFF8F09	1	FT-891 Per-Mode Soft Keys	lastclass (0..3, or 0xFF uninitialised)
@@ -25,4 +27,4 @@ from_hex	to_hex	size_bytes	patch	notes
 0xFF9340	0xFF9540	512	FT-891 DSP-FFT Scope (ZS CAT)	SPECRAM front buffer (double-buffered snapshot for ZS7)
 0xFF9540	0xFF9541	1	FT-891 DSP-FFT Scope (ZS CAT)	FRONT_FC latched frame counter (tear guard)
 0xFF9544	0xFF9548	4	FT-891 DSP-FFT Scope (ZS CAT)	MASK32 18-bit chunk completion bitmask
-0xFF9100	0xFF91D0	208	FT-891 RX Audio Equalizer (16-band graphic EQ)	ZE CAT shadows: CURGAINS 0xFF9100 (16 B), ZSCRATCH 0xFF9110, MAGBUF 0xFF9120, INITFLAG 0xFF9122 (4 B), MODESHDW 0xFF9126, CURCOEF 0xFF9130 (60 B), PSCRATCH 0xFF9170 (64 B); on-radio UI state 0xFF9190-0xFF91B2; RCL preview buffer 0xFF91C0 (16 B). ⚠ overlaps the ZS scope RAM (0xFF9100+) -> declared conflict with scope (both own the DSP)
+0xFF9100	0xFF9200	256	FT-891 RX Audio Equalizer (16-band graphic + 3-band parametric)	ZE CAT shadows + on-radio UI state: CURGAINS 0xFF9100 (16 B), ZSCRATCH 0xFF9110, MAGBUF 0xFF9120, INITFLAG 0xFF9122 (4 B), MODESHDW 0xFF9126; graphic on-radio UI state 0xFF9190-0xFF91B2 + RCL preview 0xFF91C0 (16 B); parametric on-radio UI + live design params 0xFF91D0+ (PEQ_ON 0xFF91D0, BANDST 0xFF91DC = 3 x {f0hi,f0lo,qi,gi} shared by knobs + CAT ZE4/5/6, PMAGIC 0xFF91E8, PREVIEW 0xFF91EA-F5, QRSLOT 0xFF91F6). (v2.0 2026-12-28 dropped the CAT coeff shadow CURCOEF 0xFF9130 + seed scratch PSCRATCH 0xFF9170 when the parametric store was unified onto BANDST.) ⚠ overlaps the ZS scope RAM (0xFF9100+) -> declared conflict with scope (both own the DSP)

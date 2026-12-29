@@ -36,8 +36,10 @@ def coeffs_le(f0, Q, gain_db):
     b0, b1, b2, a1, a2 = peaking(f0, Q, gain_db)
     return struct.pack('<5f', b0, b1, b2, -a1, -a2)
 
-def ze4_payload(band, f0, Q, gain_db):
-    """ZE4 CAT payload: '<band nibble><40 hex>' (no verb/terminator)."""
+def ze7_payload(band, f0, Q, gain_db):
+    """ZE7 (raw-coeff live poke) CAT payload: '<band nibble><40 hex>' (no verb/terminator).
+    ZE7 is the experimental raw-coefficient channel for DSP validation; the ordinary design-param
+    path is ZE4 '<band><f0hi f0lo qi gi>' (the radio designs the RBJ biquad itself)."""
     return ('%X' % band) + coeffs_le(f0, Q, gain_db).hex()
 
 if __name__ == '__main__':
@@ -48,4 +50,4 @@ if __name__ == '__main__':
         print("band %d f0=%6.0f Q=%.2f %+5.1fdB  b0=%+.6f b1=%+.6f b2=%+.6f a1=%+.6f a2=%+.6f"
               % (i, f, q, g, *c))
     print("\nexample boost: band1 1000Hz Q1.0 +6dB ->")
-    print("  ZE4 payload:", ze4_payload(1, 1000.0, 1.0, 6.0))
+    print("  ZE7 raw-coeff payload:", ze7_payload(1, 1000.0, 1.0, 6.0))
