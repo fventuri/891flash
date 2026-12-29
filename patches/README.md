@@ -18,7 +18,7 @@ lists two files needs both boards; applying it to one does not update the other.
 | `ft891_quickdial_fine.patch.json` | `AH065_M_V0110.bin` | Add 1, 5 and 10 kHz choices to QUICK DIAL (14-01) alongside 50, 100 and 500 kHz. Default stays 10 kHz, and a menu reset returns there cleanly ([issue #8](https://github.com/fventuri/891flash/issues/8) investigated and closed — not reproducible). |
 | `ft891_scope.patch.json` | `AH065_M_V0110.bin` + `AH065_V0205.dat` | Read a 512-bin receive spectrum via CAT `ZS` (roughly ±24 kHz). Requires DSP patch support (v1.1.0 or later) on a radio with **Menu `18-02 [DSP VERSION]` at `V02-05` or older** — do **not** flash onto late-production radios with factory DSP newer than `V02-05` (such as `V02-08`). See [protocol](../docs/ZS_SCOPE_PROTOCOL.md) and [example client](../examples/README.md). |
 | `ft891_voltmeter.patch.json` | `AH065_M_V0110.bin` + `AH065_P_V0101.bin` | Show the supply voltage on the operating screen. Query decivolts with `RM8;`. |
-| `ft891_waitdefer.patch.json` | `AH065_M_V0110.bin` | Intended to hide WAIT during FC-50 scanning. [The counter under investigation](https://github.com/fventuri/891flash/issues/6) may keep it hidden even after tuning stops. Don't rely on the overlay to decide when to transmit. |
+| `ft891_waitdefer.patch.json` | `AH065_M_V0110.bin` | Hide `WAIT` while the main dial moves during FC-50 scanning and let it reappear once the dial settles. Inert without an FC-50. Simulator-tested; hardware retest on an FC-50 pending. |
 
 ## Stacking
 
